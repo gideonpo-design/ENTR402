@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fairway — Irrigation Atlas</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="/style.css">
+</head><body>
+<header>
+  <div class="logo"><i></i>Fairway</div>
+  <div class="search"><input id="q" placeholder="Search course, city, alias… (try “Michigan”)" autocomplete="off"><div class="results" id="res" hidden></div></div>
+  <nav id="nav">
+    <button data-v="map" class="on">Map</button><button data-v="plan">Plan</button><button data-v="cal">Calendar</button>
+    <button data-v="sensors">Sensors</button><button data-v="alerts">Alerts</button><button data-v="imports">Imports</button>
+    <button data-v="field">Field</button><button data-v="about">Methods</button>
+  </nav>
+  <div class="hdr-right"><span class="badge b-adv">Advisory mode</span><span id="scenBadge"></span><button class="sm" id="reset">Reset demo</button></div>
+</header>
+<div id="splash"><div class="box">
+  <h1>Fairway</h1><p>Map-first irrigation management for golf course superintendents — from the whole property down to a single head.</p>
+  <div class="search"><input id="q2" placeholder="Search your course…" autocomplete="off"><div class="results" id="res2" hidden></div></div>
+  <div class="chips"><button class="pri" id="demo">Open U-M Golf Course demo →</button></div>
+</div></div>
+<main>
+  <section class="view on" id="v-map">
+    <aside class="side" id="side"></aside>
+    <div id="map">
+      <div class="mapctl" id="maptools"><input id="assetq" placeholder="Find head / valve / zone ID"><button class="sm" id="editBtn">Edit map</button><button class="sm" id="addBtn">+ Asset</button><button class="sm" id="ovBtn">Drawings</button></div>
+      <div class="mapctl" id="layers"></div>
+      <div class="mapctl" id="legend"></div>
+      <div id="scen"></div>
+    </div>
+    <aside class="drawer" id="drawer"></aside>
+  </section>
+  <section class="view page" id="v-plan"></section>
+  <section class="view page" id="v-cal"></section>
+  <section class="view page" id="v-sensors"></section>
+  <section class="view page" id="v-alerts"></section>
+  <section class="view page" id="v-imports"></section>
+  <section class="view page" id="v-field"></section>
+  <section class="view page" id="v-about"></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="/app.js"></script>
+</body></html>

@@ -1,0 +1,6 @@
+Controller,Station,Date,Start Time,Duration,Repeat,Program
+SAT-7,Green 7,2026-07-15,22:00,14,daily,Program B
+SAT-7,T07,2026-07-15,22:15,18,daily,Program B
+SAT-9,F09L,2026-07-15,23:00,22,daily,Program B
+SAT-99,3,2026-07-15,23:30,10,daily,Program B
+SAT-12,G12,2026-07-15,21:40,12,daily,Program B
