@@ -8,11 +8,11 @@
   <div class="logo"><i></i>Fairway</div>
   <div class="search"><input id="q" placeholder="Search course, city, alias… (try “Michigan”)" autocomplete="off"><div class="results" id="res" hidden></div></div>
   <nav id="nav">
-    <button data-v="map" class="on">Map</button><button data-v="plan">Plan</button><button data-v="cal">Calendar</button>
+    <button data-v="map" class="on">Map</button><button data-v="wo">Work orders</button><button data-v="plan">Plan</button><button data-v="cal">Calendar</button>
     <button data-v="sensors">Sensors</button><button data-v="hyd">Hydraulics</button><button data-v="alerts">Alerts</button><button data-v="imports">Imports</button>
     <button data-v="field">Field</button><button data-v="about">Methods</button>
   </nav>
-  <div class="hdr-right"><span class="badge b-adv">Advisory mode</span><span id="scenBadge"></span><button class="sm" id="reset">Reset demo</button></div>
+  <div class="hdr-right"><button class="sm" id="roleBtn" title="Switch between superintendent and technician view">👤 Superintendent</button><span class="badge b-adv">Advisory mode</span><span id="scenBadge"></span><button class="sm" id="reset">Reset demo</button></div>
 </header>
 <div id="splash"><div class="box">
   <h1>Fairway</h1><p>Map-first irrigation management for golf course superintendents — from the whole property down to a single head.</p>
@@ -23,7 +23,7 @@
   <section class="view on" id="v-map">
     <aside class="side" id="side"></aside>
     <div id="map">
-      <div class="mapctl" id="maptools"><input id="assetq" placeholder="Find head / valve / zone ID"><button class="sm" id="editBtn">Edit map</button><button class="sm" id="addBtn">+ Asset</button><button class="sm" id="ovBtn">Drawings</button></div>
+      <div class="mapctl" id="maptools"><input id="assetq" placeholder="Find head / valve / zone ID"><button class="sm" id="editBtn">Edit map</button><button class="sm" id="addBtn">+ Asset</button><button class="sm" id="ovBtn">Drawings</button><button class="sm warnbtn" id="mapReport">⚠ Report problem</button></div>
       <div class="mapctl" id="layers"></div>
       <div class="mapctl" id="legend"></div>
       <div id="scen"></div>
@@ -31,6 +31,7 @@
     </div>
     <aside class="drawer" id="drawer"></aside>
   </section>
+  <section class="view page" id="v-wo"></section>
   <section class="view page" id="v-plan"></section>
   <section class="view page" id="v-cal"></section>
   <section class="view page" id="v-sensors"></section>

@@ -190,7 +190,34 @@ def seed_all():
         put("um", "telemetry", t.isoformat(), {"ts": t.isoformat(), "meter": "FM-1", "gpm": round(obs, 1), "expected_gpm": round(exp, 1),
                                                "psi": psi, "pt": "PT-1", "label": "simulated"})
         t += timedelta(minutes=5)
+    seed_workorders()
     CX.commit()
+
+
+def seed_workorders():
+    """Three open work orders that match the scenario's alerts (simulated)."""
+    A = {a["id"]: a for a in all_("um", "asset")}
+    ml = A["ML-12"]["geom"]["coords"]
+    h73 = A["7-3"]
+    h73["props"]["status"] = "needs repair"
+    put("um", "asset", "7-3", h73)
+    wos = [
+        {"id": "WO-101", "type": "Lateral break / stuck valve", "priority": "urgent", "asset_id": "10-29", "coords": A["10-29"]["geom"]["coords"],
+         "title": "High flow on Fairway 10 right: check head 10-29 and its lateral",
+         "note": "FM-1 read 39% over schedule 00:15-00:35 while F10R ran. Wet, soft turf around 10-29 this morning, right side about 150 yd out. Look for a stuck-open valve-in-head or a split lateral fitting.",
+         "alert_id": "AL-flow", "created_at": "2026-07-15T05:50:00-04:00", "assigned_to": "Irrigation tech"},
+        {"id": "WO-102", "type": "Mainline leak", "priority": "high", "asset_id": "ML-12", "coords": ml[len(ml) // 2],
+         "title": "Off-cycle flow: walk mainline ML-12 for a leak",
+         "note": "38 GPM through FM-1 from 04:15 to 05:00 with nothing scheduled. Close IV-12 first and watch FM-1; if flow stops, the leak is on this run. Pin is where I saw standing water.",
+         "alert_id": "AL-offcycle", "created_at": "2026-07-15T05:55:00-04:00", "assigned_to": "Irrigation tech"},
+        {"id": "WO-103", "type": "Head adjustment", "priority": "normal", "asset_id": "7-3", "coords": h73["geom"]["coords"],
+         "title": "Head 7-3 throwing onto the collar",
+         "note": "Arc has drifted about 30 degrees left and is soaking the collar and bunker face. Reset the arc and check the nozzle.",
+         "created_at": "2026-07-14T16:20:00-04:00", "assigned_to": ""},
+    ]
+    for w in wos:
+        w.update({"status": "open", "created_by": "superintendent", "updates": [], "label": "simulated scenario"})
+        put("um", "workorder", w["id"], w)
 
 
 # ------------------------------------------------------------------ compute
@@ -448,7 +475,7 @@ def bundle(course, d, cause=None):
             "readings": all_(course, "reading"), "weather": all_(course, "weather"), "events": all_(course, "event"),
             "overrides": all_(course, "override"), "teetimes": all_(course, "teetime"), "schedules": all_(course, "schedule"),
             "blackouts": all_(course, "blackout"), "overlays": all_(course, "overlay"), "imports": all_(course, "import"),
-            "telemetry": all_(course, "telemetry")}
+            "telemetry": all_(course, "telemetry"), "workorders": all_(course, "workorder")}
 
 
 # ------------------------------------------------------------------ imports
@@ -674,6 +701,50 @@ class H(BaseHTTPRequestHandler):
                                                                "field": "precip_rate_in_hr", "before": before, "after": {"precip_rate_in_hr": rate}})
                     CX.commit()
                     return self.send(200, {"rate": rate, "du": du, "mean_in": mean})
+                if action == "workorder":
+                    w = get(cid, "workorder", b["id"]) if b.get("id") else None
+                    if w is None:  # new, from the superintendent
+                        if not b.get("coords") or len(b["coords"]) != 2:
+                            return self.send(400, {"error": "A work order needs a map location"})
+                        n = 100 + len(all_(cid, "workorder")) + 1
+                        while get(cid, "workorder", f"WO-{n}"):
+                            n += 1
+                        w = {"id": f"WO-{n}", "title": (b.get("title") or "").strip() or "Problem reported", "type": b.get("type") or "Other",
+                             "priority": b.get("priority") or "normal", "asset_id": b.get("asset_id") or None,
+                             "coords": [float(b["coords"][0]), float(b["coords"][1])], "note": b.get("note") or "", "alert_id": b.get("alert_id"),
+                             "status": "open", "created_by": who, "created_at": now, "assigned_to": b.get("assigned_to") or "", "updates": []}
+                        if w["asset_id"] and b.get("mark_asset"):
+                            a = get(cid, "asset", w["asset_id"])
+                            if a and a["geom"]["type"] == "Point":
+                                a["props"]["status"] = "needs repair"
+                                put(cid, "asset", a["id"], a)
+                    else:  # update: status change, note, photo, reassignment
+                        u = {"at": now, "who": who, "status": b.get("status") or w["status"], "note": b.get("note") or ""}
+                        if b.get("photo"):
+                            fn = f"wo-{uuid.uuid4().hex[:8]}.jpg"
+                            os.makedirs(os.path.join(ROOT, "private"), exist_ok=True)
+                            with open(os.path.join(ROOT, "private", fn), "wb") as f:
+                                f.write(base64.b64decode(b["photo"].split(",")[-1]))
+                            u["photo"] = "/private/" + fn
+                        if b.get("gps"):
+                            u["gps"] = b["gps"]
+                        for k in ("assigned_to", "priority"):
+                            if k in b and b[k] != w.get(k):
+                                u.setdefault("changes", []).append(f"{k.replace('_', ' ')}: {w.get(k) or '-'} -> {b[k] or '-'}")
+                                w[k] = b[k]
+                        w["status"] = u["status"]
+                        w["updates"].append(u)
+                        if u["status"] in ("fixed", "cant_fix") and w.get("asset_id"):  # write it into the item's service record
+                            a = get(cid, "asset", w["asset_id"])
+                            if a:
+                                a.setdefault("service", []).append({"at": now, "who": who, "action": f"{w['id']}: {'fixed' if u['status'] == 'fixed' else 'could not fix'}",
+                                                                    "notes": u["note"], "status": "ok" if u["status"] == "fixed" else "needs repair", "photo": u.get("photo")})
+                                if a["geom"]["type"] == "Point":
+                                    a["props"]["status"] = "ok" if u["status"] == "fixed" else "needs repair"
+                                put(cid, "asset", a["id"], a)
+                    put(cid, "workorder", w["id"], w)
+                    CX.commit()
+                    return self.send(200, w)
                 if action == "reading":
                     m = get(cid, "asset", b["meter"])
                     if not m or m["kind"] not in ("flow_meter", "pressure_sensor"):

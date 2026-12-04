@@ -32,6 +32,18 @@ Tests: `python3 -m unittest tests.test_engine` (23 tests: Hold at 94% even with 
 10. **Alerts**: flow and pressure charts with the alert windows shaded; off-cycle flow 04:15–05:00 (after the drain-down allowance), high flow and low pressure while watering, stale probe.
 11. **Map → Drawings**: overlay of the supplied 1992 as-built. Click a feature on the drawing, then the aerial, ×3 or more → affine fit with RMS error and independent check points; *Save alignment*.
 12. **Field** (phone width): find `7-3` or `IV-07` → upstream shutoff, last repair, service log; catch-can calibration → new in/hr → recalculates.
+13. **Work orders (superintendent → technician)**: on the map press **⚠ Report problem** and tap the exact spot, or tap a head, valve or pipe (or use *Report a problem* in any item's drawer, or *Create work order* on an alert). Drag the pin if needed, choose the item, write a note, set priority and assign it. Three open orders are seeded from the scenario (WO-101 high flow at head 10-29, WO-102 off-cycle leak on ML-12, WO-103 head 7-3 arc).
+14. **Technician on a phone**: open `/?role=tech` (or press the role button in the header). The phone shows the work-order queue; tap one for the pin on the aerial, the superintendent's note, the item's model/nozzle/arc/station, the gate valve to shut off first, and walking directions in Google or Apple Maps. *Start work → Fixed* (with what was done, a photo and optional GPS) writes into the item's service record and turns it back to ok; the superintendent then closes it.
+
+## Technicians' phones
+
+There are no logins yet: the role button only changes the screens shown, so this is not access control. For phones on the same Wi-Fi as the computer running Fairway:
+
+```
+FAIRWAY_HOST=0.0.0.0 python3 server.py
+```
+
+Then open `http://<computer's IP>:8640/?role=tech` on the phone (find the IP in System Settings → Wi-Fi → Details). A link to one job: `/?role=tech&wo=WO-101`. The *Directions* buttons work over plain http. The live "you are here" dot uses the phone's GPS, which browsers only allow over https, so for that the app needs to be hosted with a certificate. Before real use, add sign-in and per-technician accounts.
 
 ## What is live vs pending
 

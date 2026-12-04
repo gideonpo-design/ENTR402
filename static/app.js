@@ -57,7 +57,7 @@ function initMap() {
   map.on('click', onMapClick);
 }
 const LAYERS = [['holes','Holes & greens',1],['zones','Zones (by action)',1],['focus','Heads of selected zone',1],['cover','Head throw radius',1],['mainline','Mainline',1],
-  ['control','Comm + 24 VAC wiring',0],['power','120 V supply',0],['devices','Pump, valves, controllers',1],['sensors','Soil sensors',1],['labels','Labels',1],['overlay','Supplied drawing overlay',0]];
+  ['control','Comm + 24 VAC wiring',0],['power','120 V supply',0],['devices','Pump, valves, controllers',1],['sensors','Soil sensors',1],['labels','Labels',1],['wo','Work orders',1],['overlay','Supplied drawing overlay',0]];
 const vis = Object.fromEntries(LAYERS.map(l => [l[0], !!l[2]]));
 function drawMap() {
   if (!map) initMap();
@@ -74,11 +74,11 @@ function drawMap() {
   ZPOLY = {}; HBZ = {}; LBZ = {};
   for (const z of B.zones) {
     const r = recOf(z.id); const col = COL[r?.action] || COL.none;
-    if (z.poly?.length > 2) ZPOLY[z.id] = L.polygon(z.poly, {color:col, weight:1.5, opacity:.55, fillColor:col, fillOpacity:.08}).on('click', e => { L.DomEvent.stop(e); select('zone', z.id); }).addTo(L_.zones);
+    if (z.poly?.length > 2) ZPOLY[z.id] = L.polygon(z.poly, {color:col, weight:1.5, opacity:.55, fillColor:col, fillOpacity:.08}).on('click', e => { L.DomEvent.stop(e); if (reportMode) return onMapClick(e); select('zone', z.id); }).addTo(L_.zones);
   }
   const lineStyle = {comm_cable:{color:'#ff9b30',weight:2,dashArray:'6 4'}, control_wire:{color:'#ffe14d',weight:1.5,dashArray:'2 4'}, power_120v:{color:'#ff4d4d',weight:2,dashArray:'8 4'}};
   const grp = {mainline:'mainline', lateral:'laterals', comm_cable:'control', control_wire:'control', power_120v:'power'};
-  const pick = a => e => { L.DomEvent.stop(e); select('asset', a.id); };
+  const pick = a => e => { L.DomEvent.stop(e); if (reportMode) { reportMode = false; $('#map').classList.remove('picking'); return startReport(a.geom.type === 'Point' ? a.geom.coords : [+e.latlng.lat.toFixed(7), +e.latlng.lng.toFixed(7)], a.id); } select('asset', a.id); };
   for (const a of B.assets) {
     if (a.geom.type === 'Line') {
       if (a.geom.coords.length < 2) continue;
@@ -101,6 +101,7 @@ function drawMap() {
     m.bindTooltip(a.label, {permanent:true, direction:'right', offset:[5,0], className:'lbl'+(isHead?'':' z')});
     m.addTo(L_[isHead ? 'heads' : a.kind === 'soil_sensor' ? 'sensors' : 'devices']);
   }
+  drawWOPins();
   drawOverlay();
   for (const [k] of LAYERS) if (vis[k]) L_[k].addTo(map);
   if (!map._fitted || map._fitted !== COURSE) {
@@ -161,7 +162,7 @@ function focusZoneLayers(zid, hid, delay0) {
     const m = L.marker(a.geom.coords, {zIndexOffset: a.id === hid ? 1000 : 500, riseOnHover: true, icon: L.divIcon({className: 'hd' + (a.id === hid ? ' on' : '') + (bad ? ' bad' : ''),
       html: `<div class="hd-pop" style="animation-delay:${(delay0 + Math.min(i, 30)) * 22}ms" data-hd="${a.id}">${headIcon(arc, hc, rot)}<span class="hd-l">${esc(lbl)}</span></div>`, iconSize: [24, 24], iconAnchor: [12, 12]})});
     m.bindTooltip(`<b>${esc(a.id)}</b> · ${esc(a.props.manufacturer||'')} ${esc(a.props.model||'Unknown')}<br>${arc}° arc · ${a.props.radius_ft ?? '?'} ft · ${a.props.rated_gpm ?? '?'} GPM @ ${a.props.rated_psi ?? '?'} psi<br>${esc(a.props.controller||'')} station ${a.props.station ?? '?'} · <b>${esc(a.props.status||'Unknown')}</b>`, {direction:'top', offset:[0,-12], className:'hd-tip'});
-    m.on('click', e => { L.DomEvent.stop(e); select('asset', a.id); }).addTo(L_.focus);
+    m.on('click', e => { L.DomEvent.stop(e); if (reportMode) { reportMode = false; $('#map').classList.remove('picking'); return startReport(a.geom.coords, a.id); } select('asset', a.id); }).addTo(L_.focus);
   });
 }
 function flowArrows(coords) { // one chevron per pipe leg longer than 60 m, pointing downstream
@@ -217,14 +218,17 @@ function renderSide() {
 function select(type, id, keepView) {
   sel = {type, id}; $('#v-map').classList.remove('nodrawer'); map.invalidateSize(); $('#legend details')?.removeAttribute('open');
   if (traceLayer) { map.removeLayer(traceLayer); traceLayer = null; }
+  if (type !== 'wo') woClear(); if (type !== 'report' && reportPin) { map.removeLayer(reportPin); reportPin = null; }
   if (type === 'hole') { holeSel = id; const h = B.holes.find(h => h.number === id); const zids = holeZones(id); showFocus(zids);
     if (!keepView) map.fitBounds([h.green, ...h.green_poly, ...(h.tee_polys||[h.tee_poly]).flat(), ...h.centerline, ...zids.flatMap(z => (HBZ[z]||[]).map(a => a.geom.coords))], {padding:[30,30], maxZoom:19}); drawerHole(h); }
   if (type === 'zone') { const z = B.zones.find(z => z.id === id); showFocus(id); if (!keepView && z.poly?.length) map.fitBounds([...z.poly, ...(HBZ[id]||[]).map(a => a.geom.coords)], {padding:[70,70], maxZoom:19.5}); drawerZone(z); }
+  if (type === 'wo') { const w = woById(id); if (!w) return; const a = w.asset_id && assetById(w.asset_id); showFocus(a?.zone && (a.kind==='rotor'||a.kind==='spray') ? a.zone : null, a?.id);
+    if (!keepView) map.setView(w.coords, 19); woPulse(w); drawerWO(w); }
   if (type === 'asset') { const a = assetById(id); if (!a) return; showFocus(a.zone && (a.kind==='rotor'||a.kind==='spray'||a.kind==='lateral'||a.kind==='soil_sensor') ? a.zone : null, a.id); if (!keepView) a.geom.type==='Point' ? map.setView(a.geom.coords, Math.max(map.getZoom(), 19.5)) : map.fitBounds(a.geom.coords, {padding:[60,60]}); drawerAsset(a); }
   renderSide(); setTimeout(() => map.invalidateSize(), 10);
 }
 const closeBtn = '<button class="sm close" onclick="closeDrawer()">✕</button>';
-function closeDrawer() { $('#v-map').classList.add('nodrawer'); sel = {}; showFocus(null); if (traceLayer) map.removeLayer(traceLayer); setTimeout(()=>map.invalidateSize(),10); }
+function closeDrawer() { $('#v-map').classList.add('nodrawer'); sel = {}; woClear(); showFocus(null); if (traceLayer) map.removeLayer(traceLayer); setTimeout(()=>map.invalidateSize(),10); }
 function gauge(r) {
   if (r.frac == null) return '<div class="note">Stored water: Unknown</div>';
   const p = v => Math.max(0, Math.min(100, v*100));
@@ -366,9 +370,13 @@ function drawerAsset(a) {
    <div class="sec"><h3>Hydraulic trace (water → ${a.kind==='rotor'?'head':'asset'})</h3>${hy.slice().reverse().map(x=>`<div class="zl" data-a="${x.id}"><span class="chip">${x.kind.replace('_',' ')}</span><span class="nm">${esc(x.label)}</span></div>`).join('')}
    ${ct.length?`<h3 style="margin-top:10px">Control trace (independent)</h3>${ct.map(x=>`<div class="zl" data-a="${x.id}"><span class="chip">${x.kind.replace('_',' ')}</span><span class="nm">${esc(x.label)}<small>${esc(x.props.spec||x.props.wiring||'')}</small></span></div>`).join('')}`:''}</div>
    <div class="sec"><h3>Service history</h3>${(a.service||[]).map(s=>`<div class="note">${fmtD(s.at)} · ${esc(s.who)} · ${esc(s.action)} ${s.status?'→ '+esc(s.status):''} ${esc(s.notes||'')} ${s.photo?`<a href="${s.photo}" target="_blank">photo</a>`:''}</div>`).join('')||'<div class="note">No service records</div>'}
+   ${ROLE === 'super' ? `<p><button class="pri" data-report="${a.id}">⚠ Report a problem with ${esc(a.id)}</button></p>` : ''}
+   ${woOf(a.id).map(w => `<div class="card wo-mini" data-wo="${w.id}"><span class="badge ${WO_ST[w.status][1]}">${WO_ST[w.status][0]}</span> <b>${w.id}</b> ${esc(w.title)}</div>`).join('')}
    ${serviceForm(a.id)}</div>
    <div class="sec"><h3>Edit history</h3>${(a.history||[]).map(h=>`<div class="note">${fmtD(h.at)} · ${esc(h.who)}: ${esc(h.what)}</div>`).join('')||'<div class="note">Unchanged since seed</div>'}</div>`;
-  $('#drawer').onclick = e => { const x = e.target.closest('[data-a]'); if (x) { e.preventDefault(); select('asset', x.dataset.a); } };
+  $('#drawer').onclick = e => { const r = e.target.closest('[data-report]'); if (r) return startReport(a.geom.type === 'Point' ? a.geom.coords : null, a.id);
+    const w = e.target.closest('[data-wo]'); if (w) return select('wo', w.dataset.wo);
+    const x = e.target.closest('[data-a]'); if (x) { e.preventDefault(); select('asset', x.dataset.a); } };
   bindService($('#drawer'), a.id);
   if (editMode && a.geom.type === 'Point') makeDraggable(a);
 }
@@ -404,6 +412,7 @@ $('#editBtn').onclick = () => { editMode = !editMode; $('#editBtn').classList.to
 $('#addBtn').onclick = () => { const k = prompt('Asset type: rotor, spray, quick_coupler, isolation_valve, zone_valve, soil_sensor, flow_meter, pressure_sensor, drip_line_point', 'rotor'); if (!k) return; addKind = k; toast('Click the map to place the ' + k); };
 async function onMapClick(e) {
   if (gcpMode === 'map') return gcpMapClick(e);
+  if (reportMode) { reportMode = false; $('#map').classList.remove('picking'); return startReport([+e.latlng.lat.toFixed(7), +e.latlng.lng.toFixed(7)], null); }
   if (!addKind) return;
   const ll = snap(e.latlng); const id = prompt('Asset / station ID (any format, e.g. 12-23, 104-7, IV-21)', ''); if (!id) { addKind = null; return; }
   const zone = prompt('Zone ID (optional, e.g. G07)', sel.type==='zone' ? sel.id : '') || null;
@@ -546,7 +555,7 @@ function renderView() {
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + view));
   if (!B) return;
   if (view === 'map') setTimeout(() => map.invalidateSize(), 20);
-  ({plan:renderPlan, cal:renderCal, sensors:renderSensors, hyd:renderHyd, alerts:renderAlerts, imports:renderImports, field:renderField, about:renderAbout}[view] || (()=>{}))();
+  ({plan:renderPlan, cal:renderCal, sensors:renderSensors, hyd:renderHyd, wo:renderWO, alerts:renderAlerts, imports:renderImports, field:renderField, about:renderAbout}[view] || (()=>{}))();
 }
 function renderPlan() {
   const p = B.plan, u = B.usage, w0 = new Date(p.window.start).getTime(), span = p.window.minutes * 60000;
@@ -756,9 +765,13 @@ function renderAlerts() {
    ${flowCharts()}
    ${B.alerts.map(a => `<div class="card" style="margin:10px 0;border-left:5px solid ${a.severity==='high'?'#c23b2b':a.severity==='medium'?'#c27a06':'#8a968e'}">
      <div class="row"><b class="grow">${esc(a.type)}</b><span class="badge ${a.severity==='high'?'Unscheduled':a.severity==='medium'?'Check':'Hold'}">${a.severity}</span><span class="sub">${fmtD(a.time)}</span></div>
-     <p>${esc(a.symptom)}</p><div><b>Inspect:</b> ${esc(a.action)}</div><div class="note">Affected: ${a.affected.map(x=>`<a href="#" data-go="${x}">${x}</a>`).join(', ')} · evidence: ${esc(a.evidence)}</div></div>`).join('')}
+     <p>${esc(a.symptom)}</p><div><b>Inspect:</b> ${esc(a.action)}</div><div class="note">Affected: ${a.affected.map(x=>`<a href="#" data-go="${x}">${x}</a>`).join(', ')} · evidence: ${esc(a.evidence)}</div>
+     ${(w => w ? `<div style="margin-top:6px"><a href="#" data-gowo="${w.id}">${w.id}</a> · <span class="badge ${WO_ST[w.status][1]}">${WO_ST[w.status][0]}</span> ${esc(w.assigned_to||'unassigned')}</div>` : `<p><button class="sm" data-woal="${a.id}">⚠ Create work order</button></p>`)(B.workorders.find(w => w.alert_id === a.id && w.status !== 'closed'))}</div>`).join('')}
    <div class="card note">Future (vendor/field validation needed): controller write-back, acoustic leak localisation (MICRA), automatic failure prediction.</div>`;
-  $('#v-alerts').onclick = e => { const g = e.target.closest('[data-go]'); if (!g) return; e.preventDefault(); view = 'map'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v==='map')); renderView();
+  $('#v-alerts').onclick = e => { const gw = e.target.closest('[data-gowo]'); if (gw) { e.preventDefault(); goMap(); return select('wo', gw.dataset.gowo); }
+    const wa = e.target.closest('[data-woal]'); if (wa) { const al = B.alerts.find(x => x.id === wa.dataset.woal), it = al.affected.map(assetById).find(x => x && x.geom);
+      goMap(); return startReport(it ? (it.geom.type === 'Point' ? it.geom.coords : it.geom.coords[it.geom.coords.length >> 1]) : null, it?.id, {title: al.type + ': ' + (it?.id || al.affected[0]), note: al.symptom + '\nSuggested: ' + al.action, alert_id: al.id, priority: al.severity === 'high' ? 'urgent' : 'high'}); }
+    const g = e.target.closest('[data-go]'); if (!g) return; e.preventDefault(); view = 'map'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v==='map')); renderView();
     const id = g.dataset.go; B.zones.find(z=>z.id===id) ? select('zone', id) : select('asset', id); };
 }
 /* imports */
@@ -835,7 +848,187 @@ function renderAbout() {
   <h3>Limits</h3><p>Advisory only — no equipment commands. Thresholds need validation with the superintendent. OSM routing should be checked against the course scorecard; network positions need tracing from the original drawings and field GPS. The DEM is sampled, not a full raster: flow accumulation is approximated by the low-spot index.</p></div>`;
 }
 
-document.addEventListener('click', e => { const g = e.target.closest('[data-goz]'); if (!g) return; e.preventDefault(); view = 'map'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v==='map')); renderView(); select('zone', g.dataset.goz); });
-$('#reset').onclick = async () => { if (!confirm('Reset the demo database to the seeded scenario?')) return; await api('/api/reset', {}); DATE = null; sel = {}; toast('Demo reset'); if (COURSE) reload(); };
 $('#v-map').classList.add('nodrawer');
 initMap();
+const fitHeader = () => { const h = $('header').offsetHeight + 'px'; $('main').style.top = h; $('#splash').style.top = h; if (map) map.invalidateSize(); };
+new ResizeObserver(fitHeader).observe($('header')); addEventListener('resize', fitHeader); fitHeader();
+/* ---------------- work orders: superintendent reports, technician fixes ---------------- */
+const WO_ST = {open:['Open','Check'], in_progress:['In progress','Water'], fixed:['Fixed, awaiting check','Hold'], cant_fix:["Can't fix yet",'Unscheduled'], closed:['Closed','b-adv']};
+const WO_PRI = {urgent:['Urgent','#c23b2b',0], high:['High','#c27a06',1], normal:['Normal','#5b6b62',2]};
+const WO_TYPES = ['Broken head','Head adjustment','Lateral break / stuck valve','Mainline leak','Valve won’t close','Wiring / decoder fault','Wet spot / drainage','Sensor fault','Other'];
+const urlRole = new URLSearchParams(location.search).get('role') || (location.hash === '#tech' ? 'tech' : null);
+let ROLE = urlRole || (() => { try { return localStorage.getItem('fw-role'); } catch(e) {} })() || 'super';
+let ME = (() => { try { return localStorage.getItem('fw-name'); } catch(e) {} })() || '';
+let reportMode = false, reportPin = null, woLayer = null, gpsWatch = null, gpsLayer = null, myPos = null;
+const woById = id => (B.workorders||[]).find(w => w.id === id);
+const woOf = aid => (B.workorders||[]).filter(w => w.asset_id === aid && w.status !== 'closed');
+const goMap = () => { view = 'map'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v === 'map')); renderView(); };
+const fileData = f => f && f.size ? new Promise(r => { const rd = new FileReader(); rd.onload = () => r(rd.result); rd.readAsDataURL(f); }) : Promise.resolve(null);
+function compass(from, to) { const y = to[0] - from[0], x = (to[1] - from[1]) * Math.cos(from[0] * Math.PI / 180);
+  return ['N','NE','E','SE','S','SW','W','NW'][Math.round(((Math.atan2(x, y) * 180 / Math.PI + 360) % 360) / 45) % 8]; }
+function pip2(pt, poly) { let ins = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [yi, xi] = poly[i], [yj, xj] = poly[j];
+  if ((yi > pt[0]) !== (yj > pt[0]) && pt[1] < (xj - xi) * (pt[0] - yi) / (yj - yi) + xi) ins = !ins; } return ins; }
+function placeOf(coords, aid) { // hole, zone and nearest landmark, in words
+  const a = aid && assetById(aid); let z = a?.zone ? B.zones.find(z => z.id === a.zone) : B.zones.find(z => z.poly?.length > 2 && pip2(coords, z.poly));
+  let hole = a?.hole || z?.holes?.[0]?.hole;
+  if (!hole) { let best = 1e9; for (const h of B.holes) for (const c of h.centerline) { const d = map.distance(c, coords); if (d < best) { best = d; hole = h.number; } } }
+  const h = B.holes.find(h => h.number === hole), toGreen = h ? Math.round(map.distance(h.green, coords) * 1.0936) : null;
+  const iv = B.assets.filter(x => x.kind === 'isolation_valve').map(x => [x, map.distance(x.geom.coords, coords)]).sort((p, q) => p[1] - q[1])[0];
+  return {hole, zone: z, text: `Hole ${hole}${z ? ' · ' + z.name : ''}${toGreen != null ? ` · ${toGreen} yd from the centre of green ${hole}` : ''}`, nearIV: iv};
+}
+function nearbyAssets(coords, max = 25) {
+  return B.assets.filter(a => a.geom.type === 'Point' && a.kind !== 'controller').map(a => [a, map.distance(a.geom.coords, coords)]).filter(p => p[1] <= max).sort((p, q) => p[1] - q[1]).slice(0, 6);
+}
+function woIcon(w, big) { const c = WO_PRI[w.priority]?.[1] || '#c23b2b', done = w.status === 'fixed';
+  return L.divIcon({className: 'wo-pin' + (big ? ' big' : ''), iconSize: [30, 38], iconAnchor: [15, 36],
+    html: `<svg width="30" height="38" viewBox="0 0 30 38"><path d="M15 37 C15 37 2 22 2 14 A13 13 0 0 1 28 14 C28 22 15 37 15 37Z" fill="${done ? '#2e7d4f' : c}" stroke="#fff" stroke-width="2.5"/><text x="15" y="19" text-anchor="middle" font-size="15" font-weight="800" fill="#fff">${done ? '✓' : '!'}</text></svg><span class="wo-l">${esc(w.id)}</span>`}); }
+function drawWOPins() {
+  for (const w of B.workorders || []) { if (w.status === 'closed') continue;
+    L.marker(w.coords, {icon: woIcon(w), zIndexOffset: 2000, riseOnHover: true}).bindTooltip(`<b>${esc(w.id)}</b> · ${esc(w.title)}<br>${WO_ST[w.status][0]} · ${WO_PRI[w.priority][0]}`, {direction: 'top', offset: [0, -34], className: 'hd-tip'})
+      .on('click', e => { L.DomEvent.stop(e); select('wo', w.id); }).addTo(L_.wo); }
+}
+function woClear() { if (woLayer) { map.removeLayer(woLayer); woLayer = null; } }
+function woPulse(w) { woClear(); woLayer = L.layerGroup().addTo(map);
+  L.marker(w.coords, {interactive: false, zIndexOffset: 3000, icon: L.divIcon({className: 'wo-ring', iconSize: [70, 70], iconAnchor: [35, 35], html: '<i></i><i></i>'})}).addTo(woLayer);
+  if (myPos) gpsLine(w); }
+function gpsLine(w) { if (!gpsLayer || !myPos) return; gpsLayer.eachLayer(l => l._woLine && gpsLayer.removeLayer(l));
+  const ln = L.polyline([myPos, w.coords], {color: '#1f6fd6', weight: 3, dashArray: '6 6'}); ln._woLine = true; ln.addTo(gpsLayer);
+  const d = map.distance(myPos, w.coords), el = $('#wo-dist'); if (el) el.innerHTML = `<b>${d < 1000 ? Math.round(d * 1.0936) + ' yd' : (d / 1609).toFixed(2) + ' mi'}</b> ${compass(myPos, w.coords)} of you · ±${Math.round(myPos.acc)} m GPS`; }
+function startGPS(w) {
+  if (!navigator.geolocation) return toast('This browser has no GPS access');
+  if (!window.isSecureContext) toast('Phone GPS needs an https link. Use the Directions button instead.');
+  if (gpsWatch != null) navigator.geolocation.clearWatch(gpsWatch);
+  if (!gpsLayer) gpsLayer = L.layerGroup().addTo(map);
+  gpsWatch = navigator.geolocation.watchPosition(p => { myPos = [p.coords.latitude, p.coords.longitude]; myPos.acc = p.coords.accuracy;
+      gpsLayer.eachLayer(l => !l._woLine && gpsLayer.removeLayer(l));
+      L.circle(myPos, {radius: p.coords.accuracy, color: '#1f6fd6', weight: 1, fillOpacity: .1, interactive: false}).addTo(gpsLayer);
+      L.circleMarker(myPos, {radius: 7, color: '#fff', weight: 3, fillColor: '#1f6fd6', fillOpacity: 1}).bindTooltip('You').addTo(gpsLayer);
+      const cur = sel.type === 'wo' && woById(sel.id); if (cur) { gpsLine(cur); if (!gpsLayer._fit) { map.fitBounds([myPos, cur.coords], {padding: [50, 50], maxZoom: 20}); gpsLayer._fit = 1; } } },
+    err => { const el = $('#wo-dist'); if (el) el.textContent = 'Location unavailable (' + err.message + '). Use Directions.'; }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 15000});
+}
+
+/* superintendent: drop a pin, describe the problem */
+function startReport(coords, aid, pre = {}) {
+  if (!coords) { reportMode = true; $('#map').classList.add('picking'); $('#v-map').classList.add('nodrawer'); map.invalidateSize(); return toast('Tap the exact spot on the map'); }
+  sel = {type: 'report', id: null}; $('#v-map').classList.remove('nodrawer'); map.invalidateSize();
+  if (reportPin) map.removeLayer(reportPin);
+  reportPin = L.marker(coords, {draggable: true, zIndexOffset: 4000, icon: woIcon({id: 'New', priority: pre.priority || 'urgent', status: 'open'}, true)}).addTo(map);
+  reportPin.bindTooltip('Drag to the exact spot', {direction: 'right', offset: [12, -20], permanent: true});
+  map.setView(coords, Math.max(map.getZoom(), 19.5));
+  const a0 = aid && assetById(aid);
+  if (a0?.zone && (a0.kind === 'rotor' || a0.kind === 'spray')) showFocus(a0.zone, a0.id);
+  const draw = (c, chosen) => { const near = nearbyAssets(c); if (!chosen && near[0] && near[0][1] <= 8) chosen = near[0][0].id; const pl = placeOf(c, chosen);
+    $('#rp-loc').innerHTML = `${esc(pl.text)}<div class="note">${c[0].toFixed(6)}, ${c[1].toFixed(6)}</div>`;
+    $('#rp-asset').innerHTML = `<option value="">No specific item (spot on the ground)</option>` + [...(chosen && !near.some(p => p[0].id === chosen) ? [[assetById(chosen), map.distance(assetById(chosen).geom.coords?.[0]?.length ? assetById(chosen).geom.coords[0] : assetById(chosen).geom.coords, c)]] : []), ...near]
+      .map(([a, d]) => `<option value="${a.id}" ${a.id === chosen ? 'selected' : ''}>${esc(a.id)} · ${a.kind.replace('_', ' ')} · ${Math.round(d)} m away</option>`).join(''); };
+  $('#drawer').innerHTML = closeBtn + `<div class="sec"><h2>Report a problem</h2><div class="sub">The technician sees this pin, your note and the item on their phone.</div>
+   <form class="f" id="rpf"><label>Where</label><div id="rp-loc" class="card" style="padding:8px"></div><div class="note">Drag the pin to the exact spot (wet area, broken head, leak).</div>
+    <label>Item to fix</label><select name="asset_id" id="rp-asset"></select>
+    <div class="grid2"><div><label>Problem</label><select name="type">${WO_TYPES.map(t => `<option ${t === pre.type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+     <div><label>Priority</label><select name="priority">${Object.entries(WO_PRI).map(([k, v]) => `<option value="${k}" ${k === (pre.priority || 'high') ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></div></div>
+    <label>Short title</label><input name="title" required value="${esc(pre.title || (aid ? 'Problem at ' + aid : ''))}" placeholder="e.g. Head 12-4 geysering">
+    <label>Notes for the technician</label><textarea name="note" rows="4" placeholder="What you saw, when, and what to check first">${esc(pre.note || '')}</textarea>
+    <label>Assign to</label><input name="assigned_to" list="techs" placeholder="Technician name (optional)"><datalist id="techs">${[...new Set((B.workorders||[]).map(w => w.assigned_to).filter(Boolean))].map(n => `<option>${esc(n)}</option>`).join('')}</datalist>
+    <label><input type="checkbox" name="mark_asset" checked style="width:auto"> Mark the item as “needs repair” on the map</label>
+    <p><button class="pri">Send to technicians</button></p></form></div>`;
+  draw(coords, aid);
+  reportPin.on('dragend', () => { const ll = reportPin.getLatLng(); draw([+ll.lat.toFixed(7), +ll.lng.toFixed(7)], $('#rp-asset').value || null); });
+  $('#rpf').onsubmit = async e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); const ll = reportPin.getLatLng();
+    const w = await api(`/api/course/${COURSE}/workorder`, {...d, mark_asset: !!d.mark_asset, coords: [+ll.lat.toFixed(7), +ll.lng.toFixed(7)], alert_id: pre.alert_id, who: ME || 'superintendent'});
+    map.removeLayer(reportPin); reportPin = null; toast(w.id + ' sent to technicians'); sel = {type: 'wo', id: w.id}; await reload('Work order ' + w.id + ' created'); };
+}
+
+/* the work order itself: what technicians open on their phone */
+function drawerWO(w) {
+  const a = w.asset_id && assetById(w.asset_id), pl = placeOf(w.coords, w.asset_id);
+  const shut = a ? hydraulicTrace(a).find(x => x.kind === 'isolation_valve') : null, iv = shut || pl.nearIV?.[0];
+  const ctl = a?.props?.controller, P = a?.props || {};
+  const spec = a ? [['Model', [P.manufacturer, P.model].filter(x => x && x !== 'Unknown').join(' ') || 'Unknown'], ['Nozzle', P.nozzle], ['Arc', P.arc != null ? P.arc + '°' : null], ['Throw', P.radius_ft ? P.radius_ft + ' ft' : null],
+    ['Controller / station', ctl ? ctl + ' / ' + (P.station ?? '?') : null], ['Pipe', P.size || P.diameter_in && P.diameter_in + '″'], ['Status on map', P.status]].filter(r => r[1] != null && r[1] !== '') : [];
+  const gm = `https://www.google.com/maps/dir/?api=1&destination=${w.coords[0]},${w.coords[1]}&travelmode=walking`, am = `https://maps.apple.com/?daddr=${w.coords[0]},${w.coords[1]}&dirflg=w&t=k`;
+  const tech = ROLE === 'tech', st = w.status;
+  const act = tech ? (st === 'closed' ? '' : `<form class="f" id="wof"><h3>Update</h3>
+     <div class="wo-acts">${st === 'open' || st === 'cant_fix' ? `<label class="wo-b"><input type="radio" name="status" value="in_progress" checked><span>▶ Start work</span></label>` : ''}
+      <label class="wo-b"><input type="radio" name="status" value="fixed" ${st === 'in_progress' ? 'checked' : ''}><span>✓ Fixed</span></label>
+      <label class="wo-b"><input type="radio" name="status" value="cant_fix"><span>✕ Can't fix yet</span></label>
+      <label class="wo-b"><input type="radio" name="status" value="${st}"><span>Note only</span></label></div>
+     <label>What you found / did</label><textarea name="note" rows="3" placeholder="e.g. Replaced cracked swing joint; tested 5 min, no leak"></textarea>
+     <label>Photo</label><input type="file" name="photo" accept="image/*" capture="environment">
+     <label><input type="checkbox" name="gps" style="width:auto"> Attach my GPS position</label>
+     <p><button class="pri big">Save update</button></p></form>`)
+    : `<form class="f" id="wof"><h3>Manage</h3><div class="grid2"><div><label>Assign to</label><input name="assigned_to" value="${esc(w.assigned_to || '')}" placeholder="Technician name"></div>
+      <div><label>Priority</label><select name="priority">${Object.entries(WO_PRI).map(([k, v]) => `<option value="${k}" ${k === w.priority ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></div></div>
+      <label>Status</label><select name="status">${Object.entries(WO_ST).map(([k, v]) => `<option value="${k}" ${k === st ? 'selected' : ''}>${v[0]}${k === 'closed' ? ' (checked, done)' : ''}</option>`).join('')}</select>
+      <label>Note</label><textarea name="note" rows="2" placeholder="Extra detail for the technician"></textarea><p><button class="pri">Save</button></p></form>`;
+  $('#drawer').innerHTML = closeBtn + `<div class="sec wo-d">
+   <div class="row"><span class="badge" style="background:${WO_PRI[w.priority][1]};color:#fff">${WO_PRI[w.priority][0]}</span><span class="badge ${WO_ST[st][1]}">${WO_ST[st][0]}</span><span class="sub">${esc(w.id)}${w.label ? ' · ' + esc(w.label) : ''}</span></div>
+   <h2 style="margin:6px 0 2px">${esc(w.title)}</h2><div class="sub">${esc(w.type)} · reported by ${esc(w.created_by)} ${fmtD(w.created_at)}${w.assigned_to ? ' · assigned to <b>' + esc(w.assigned_to) + '</b>' : ' · unassigned'}</div>
+   <div class="wo-note"><b>Superintendent's note</b><p>${esc(w.note || '(no note)').replace(/\n/g, '<br>')}</p></div>
+   <div class="card wo-where"><b>📍 ${esc(pl.text)}</b><div class="note">${w.coords[0].toFixed(6)}, ${w.coords[1].toFixed(6)} · pin on the aerial above${a ? ' marks ' + esc(a.id) : ''}</div>
+    <div id="wo-dist" class="note"></div>
+    <div class="wo-nav"><a class="btn pri" href="${gm}" target="_blank" rel="noopener">Directions (Google)</a><a class="btn" href="${am}" target="_blank" rel="noopener">Apple Maps</a><button class="sm" id="wo-gps">Show me on the map</button><button class="sm" id="wo-zoom">Zoom to pin</button></div></div>
+   ${a ? `<div class="card"><b>Item: <a href="#" data-a="${a.id}">${esc(a.id)}</a></b> <span class="sub">${a.kind.replace('_', ' ')}${a.zone ? ' · zone ' + a.zone : ''}</span><table class="kv">${spec.map(([k, v]) => `<tr><td>${k}</td><td>${esc(v)}</td></tr>`).join('')}</table>
+     ${(a.service || []).length ? `<div class="note">Last service: ${fmtD(a.service.at(-1).at)} — ${esc(a.service.at(-1).action)}</div>` : ''}</div>` : ''}
+   ${iv ? `<div class="card wo-shut"><b>🔧 Shut off first: <a href="#" data-iv="${iv.id}">${esc(iv.id)}</a></b><div class="note">${shut ? 'Upstream gate valve on this item’s supply' : 'Nearest gate valve (' + Math.round(pl.nearIV[1]) + ' m)'}${ctl ? ` · or turn off ${esc(ctl)} station ${esc(P.station)} at the satellite` : ''}. Tap to see it on the map.</div></div>` : ''}
+   <h3>Updates</h3>${w.updates.length ? w.updates.slice().reverse().map(u => `<div class="wo-u"><span class="badge ${WO_ST[u.status]?.[1] || ''}">${WO_ST[u.status]?.[0] || esc(u.status)}</span> <b>${esc(u.who)}</b> <span class="note">${fmtD(u.at)}</span>
+     ${u.note ? `<div>${esc(u.note)}</div>` : ''}${(u.changes || []).map(c => `<div class="note">${esc(c)}</div>`).join('')}${u.photo ? `<a href="${u.photo}" target="_blank"><img src="${u.photo}" class="wo-ph"></a>` : ''}${u.gps ? `<div class="note">GPS ${u.gps.map(x => (+x).toFixed(6)).join(', ')}</div>` : ''}</div>`).join('') : '<div class="note">None yet</div>'}
+   ${act}</div>`;
+  $('#drawer').onclick = e => { const x = e.target.closest('[data-a]'); if (x) { e.preventDefault(); return select('asset', x.dataset.a); }
+    const v = e.target.closest('[data-iv]'); if (v) { e.preventDefault(); const ivA = assetById(v.dataset.iv); map.fitBounds([w.coords, ivA.geom.coords], {padding: [60, 60], maxZoom: 20});
+      if (traceLayer) map.removeLayer(traceLayer); traceLayer = L.layerGroup([L.circleMarker(ivA.geom.coords, {radius: 14, color: '#00e5ff', weight: 4, fill: false})]).addTo(map); } };
+  $('#wo-gps').onclick = () => { if (gpsLayer) gpsLayer._fit = 0; startGPS(w); };
+  $('#wo-zoom').onclick = () => map.setView(w.coords, 20.5);
+  if (myPos) gpsLine(w);
+  const f = $('#wof'); if (f) f.onsubmit = async e => { e.preventDefault(); const fd = new FormData(f); const b = {id: w.id, status: fd.get('status'), note: fd.get('note'), who: ME || (tech ? 'technician' : 'superintendent')};
+    if (!tech) { b.assigned_to = fd.get('assigned_to'); b.priority = fd.get('priority'); }
+    if (tech && b.status === 'fixed' && !b.note.trim()) return toast('Say what you fixed');
+    b.photo = await fileData(fd.get('photo'));
+    if (fd.get('gps')) { try { const p = await new Promise((r, j) => navigator.geolocation.getCurrentPosition(r, j, {enableHighAccuracy: true, timeout: 8000})); b.gps = [p.coords.latitude, p.coords.longitude]; } catch (err) { toast('GPS unavailable — saved without it'); } }
+    await api(`/api/course/${COURSE}/workorder`, b); toast(w.id + ' updated'); reload(`${w.id} → ${b.status}`); };
+}
+
+/* list view: technician's phone queue / superintendent's tracker */
+let woFilter = 'active';
+function renderWO() {
+  const all = (B.workorders || []).slice(), tech = ROLE === 'tech';
+  const active = w => w.status !== 'closed' && (!tech || w.status !== 'fixed');
+  const list = all.filter(w => woFilter === 'all' ? true : woFilter === 'mine' ? active(w) && ME && (w.assigned_to || '').toLowerCase() === ME.toLowerCase() : woFilter === 'done' ? !active(w) : active(w))
+    .sort((a, b) => WO_PRI[a.priority][2] - WO_PRI[b.priority][2] || (myPos ? map.distance(myPos, a.coords) - map.distance(myPos, b.coords) : b.created_at.localeCompare(a.created_at)));
+  const n = k => all.filter(w => w.status === k).length;
+  $('#v-wo').innerHTML = `<div class="wo-page"><h1>${tech ? 'My work orders' : 'Work orders'}</h1>
+   <p class="note">${tech ? 'Problems the superintendent pinned on the course. Tap one to see exactly where it is, the item, and which valve to shut off.' : 'Report a problem from the map (⚠ Report problem, then tap the spot), from any head, valve or pipe, or from an alert. Technicians see it on their phone with your note and the exact pin.'}</p>
+   <div class="kpis wo-k"><div class="kpi"><b style="color:var(--check)">${n('open')}</b><span>Open</span></div><div class="kpi"><b style="color:var(--water)">${n('in_progress')}</b><span>In progress</span></div><div class="kpi"><b style="color:var(--hold)">${n('fixed')}</b><span>Fixed, to check</span></div><div class="kpi"><b>${n('closed')}</b><span>Closed</span></div></div>
+   <div class="row wo-f">${[['active', 'To do'], ...(tech ? [['mine', 'Assigned to me']] : []), ['done', tech ? 'Done' : 'Fixed & closed'], ['all', 'All']].map(([k, l]) => `<button class="sm ${woFilter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}
+    ${tech ? `<span class="grow"></span><button class="sm" id="wo-near">📍 Sort by distance</button>` : `<span class="grow"></span><button class="pri sm" id="wo-new">⚠ Report problem</button>`}</div>
+   ${tech ? `<div class="row" style="margin:6px 0"><label class="note" style="white-space:nowrap">Your name</label><input id="wo-me" value="${esc(ME)}" placeholder="so updates show who did the work"></div>` : ''}
+   ${list.map(w => { const pl = placeOf(w.coords, w.asset_id), d = myPos ? map.distance(myPos, w.coords) : null;
+     return `<div class="card wo-c" data-wo="${w.id}" style="border-left:6px solid ${WO_PRI[w.priority][1]}"><div class="row"><b class="grow">${esc(w.title)}</b><span class="badge ${WO_ST[w.status][1]}">${WO_ST[w.status][0]}</span></div>
+      <div class="sub">${esc(w.id)} · ${WO_PRI[w.priority][0]} · ${esc(w.type)}${w.asset_id ? ' · item <b>' + esc(w.asset_id) + '</b>' : ''}</div>
+      <div class="note">📍 ${esc(pl.text)}${d != null ? ` · <b>${Math.round(d * 1.0936)} yd ${compass(myPos, w.coords)}</b>` : ''}</div>
+      <div class="wo-snip">${esc((w.note || '').slice(0, 140))}${(w.note || '').length > 140 ? '…' : ''}</div>
+      <div class="note">${w.assigned_to ? 'Assigned to ' + esc(w.assigned_to) : 'Unassigned'} · ${fmtD((w.updates.at(-1) || w).at || w.created_at)}</div></div>`; }).join('') || '<p class="note">Nothing here.</p>'}</div>`;
+  $('#v-wo').onclick = e => { const f = e.target.closest('[data-f]'); if (f) { woFilter = f.dataset.f; return renderWO(); }
+    if (e.target.id === 'wo-new') { goMap(); return startReport(null); }
+    if (e.target.id === 'wo-near') { if (!window.isSecureContext) toast('Phone GPS needs an https link'); return navigator.geolocation?.getCurrentPosition(p => { myPos = [p.coords.latitude, p.coords.longitude]; myPos.acc = p.coords.accuracy; renderWO(); }, err => toast('Location unavailable: ' + err.message), {enableHighAccuracy: true, timeout: 10000}); }
+    const c = e.target.closest('[data-wo]'); if (c) { goMap(); select('wo', c.dataset.wo); } };
+  const me = $('#wo-me'); if (me) me.onchange = () => { ME = me.value.trim(); try { localStorage.setItem('fw-name', ME); } catch (e) {} renderWO(); };
+}
+
+/* roles: a technician link opens straight into the work-order queue */
+function applyRole() {
+  document.body.classList.toggle('tech', ROLE === 'tech');
+  try { localStorage.setItem('fw-role', ROLE); } catch (e) {}
+  $('#roleBtn').textContent = ROLE === 'tech' ? '🔧 Technician' : '👤 Superintendent';
+  if (ROLE === 'tech' && !['map', 'wo', 'field'].includes(view)) { view = 'wo'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v === 'wo')); renderView(); }
+}
+$('#roleBtn').onclick = () => { ROLE = ROLE === 'tech' ? 'super' : 'tech'; applyRole(); if (B) { renderView(); if (sel.type) select(sel.type, sel.id, true); } };
+$('#mapReport').onclick = e => { e.stopPropagation(); startReport(null); };
+['#maptools', '#layers', '#legend'].forEach(q => L.DomEvent.disableClickPropagation($(q)));
+applyRole();
+if (ROLE === 'tech' || urlRole) { (async () => { await openCourse((() => { try { return localStorage.getItem('fw-course'); } catch (e) {} })() || 'um');
+  if (ROLE === 'tech') { view = 'wo'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v === 'wo')); renderView(); }
+  const id = new URLSearchParams(location.search).get('wo'); if (id && woById(id)) { goMap(); select('wo', id); } })(); }
+
+document.addEventListener('click', e => { const g = e.target.closest('[data-goz]'); if (!g) return; e.preventDefault(); view = 'map'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v==='map')); renderView(); select('zone', g.dataset.goz); });
+$('#reset').onclick = async () => { if (!confirm('Reset the demo database to the seeded scenario?')) return; await api('/api/reset', {}); DATE = null; sel = {}; toast('Demo reset'); if (COURSE) reload(); };
+
