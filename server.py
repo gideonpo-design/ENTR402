@@ -980,6 +980,9 @@ class H(BaseHTTPRequestHandler):
                     no = self.need(user, p.split("/")[3])
                     if no:
                         return self.send(*no)
+                if p.startswith("/api/course/") and p.endswith("/workorders"):
+                    cid = p.split("/")[3]
+                    return self.send(200, {"workorders": visible_orders(cid, user, A.role_in(CX, user["id"], cid))})
                 if p.startswith("/api/course/") and p.endswith("/bundle"):
                     cid = p.split("/")[3]
                     d = date.fromisoformat(q.get("date") or (cfg_of(cid).get("scenario") or {}).get("date") or datetime.now(TZ).date().isoformat())

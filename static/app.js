@@ -112,7 +112,7 @@ function drawMap() {
     m.bindTooltip(a.label, {permanent:true, direction:'right', offset:[5,0], className:'lbl'+(isHead?'':' z')});
     m.addTo(L_[isHead ? 'devices' : a.kind === 'soil_sensor' ? 'sensors' : a.props.role === 'zone' ? 'zonemeters' : 'devices']);
   }
-  drawWOPins();
+  drawWOPins(); updateWOBadge();
   drawOverlay();
   for (const [k] of LAYERS) if (vis[k]) L_[k].addTo(map);
   if (!map._fitted || map._fitted !== COURSE) {
@@ -936,6 +936,9 @@ function startReport(coords, aid, pre = {}) {
     <label><input type="checkbox" name="mark_asset" checked style="width:auto"> Mark the item as “needs repair” on the map</label>
     <p><button class="pri">Send to technicians</button></p></form></div>`;
   draw(coords, aid);
+  if (COURSE_ROLE === 'superintendent') api(`/api/course/${COURSE}/team`).then(t => { const dl = $('#techs'); if (!dl) return;
+    dl.innerHTML = t.team.filter(m => m.role === 'technician').map(m => `<option value="${esc(m.username)}">${esc(m.name)} (technician)</option>`).join('') + dl.innerHTML;
+    const inp = $('#rpf [name=assigned_to]'); if (inp) inp.placeholder = t.privacy?.tech_sees === 'assigned' ? 'Technician username: they only see orders assigned to them' : 'Technician (optional): every technician sees every order'; }).catch(() => {});
   reportPin.on('dragend', () => { const ll = reportPin.getLatLng(); draw([+ll.lat.toFixed(7), +ll.lng.toFixed(7)], $('#rp-asset').value || null); });
   $('#rpf').onsubmit = async e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); const ll = reportPin.getLatLng();
     const w = await api(`/api/course/${COURSE}/workorder`, {...d, mark_asset: !!d.mark_asset, coords: [+ll.lat.toFixed(7), +ll.lng.toFixed(7)], alert_id: pre.alert_id, who: ME || 'superintendent'});
@@ -993,6 +996,35 @@ function drawerWO(w) {
 
 /* list view: technician's phone queue / superintendent's tracker */
 let woFilter = 'active';
+/* live work orders: every open screen checks for new and changed orders every 15 s and when the phone comes back to the app */
+let WO_CHECKED = null;
+const woSig = w => [w.id, w.status, w.updates?.length || 0, w.assigned_to || '', w.priority, w.title].join(':');
+async function syncWO() {
+  if (!B || !COURSE || document.hidden || !USER) return;
+  const cid = COURSE; let r; try { r = await api(`/api/course/${cid}/workorders`); } catch (e) { return; }
+  if (cid !== COURSE || !B) return;
+  WO_CHECKED = new Date(); const stamp = $('#wo-stamp'); if (stamp) stamp.textContent = WO_CHECKED.toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+  const before = Object.fromEntries((B.workorders || []).map(w => [w.id, w]));
+  if (r.workorders.length === Object.keys(before).length && r.workorders.every(w => before[w.id] && woSig(before[w.id]) === woSig(w))) return;
+  const fresh = r.workorders.filter(w => !before[w.id]), moved = r.workorders.filter(w => before[w.id] && before[w.id].status !== w.status);
+  B.workorders = r.workorders;
+  if (map && L_.wo) { L_.wo.clearLayers(); drawWOPins(); }
+  const typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.closest('#drawer, #v-wo');
+  if (view === 'wo' && !typing) renderWO();
+  if (sel?.type === 'wo' && !typing && woById(sel.id)) select('wo', sel.id, true);
+  updateWOBadge();
+  for (const w of fresh) { toast(`New work order ${w.id}: ${w.title}`); if (ROLE === 'tech') navigator.vibrate?.([150, 80, 150]); }
+  for (const w of moved) if (!fresh.includes(w)) toast(`${w.id} is now ${WO_ST[w.status][0]}`);
+}
+function updateWOBadge() {
+  const b = $('#nav [data-v=wo]'); if (!b || !B) return;
+  const n = (B.workorders || []).filter(w => w.status !== 'closed' && (ROLE !== 'tech' || w.status !== 'fixed')).length;
+  b.innerHTML = 'Work orders' + (n ? ` <span class="navc">${n}</span>` : '');
+}
+setInterval(syncWO, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncWO(); });
+window.addEventListener('focus', () => syncWO());
+
 function renderWO() {
   const all = (B.workorders || []).slice(), tech = ROLE === 'tech';
   const active = w => w.status !== 'closed' && (!tech || w.status !== 'fixed');
@@ -1004,6 +1036,7 @@ function renderWO() {
    <div class="kpis wo-k"><div class="kpi"><b style="color:var(--check)">${n('open')}</b><span>Open</span></div><div class="kpi"><b style="color:var(--water)">${n('in_progress')}</b><span>In progress</span></div><div class="kpi"><b style="color:var(--hold)">${n('fixed')}</b><span>Fixed, to check</span></div><div class="kpi"><b>${n('closed')}</b><span>Closed</span></div></div>
    <div class="row wo-f">${[['active', 'To do'], ...(tech ? [['mine', 'Assigned to me']] : []), ['done', tech ? 'Done' : 'Fixed & closed'], ['all', 'All']].map(([k, l]) => `<button class="sm ${woFilter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}
     ${tech ? `<span class="grow"></span><button class="sm" id="wo-near">📍 Sort by distance</button>` : `<span class="grow"></span><button class="pri sm" id="wo-new">⚠ Report problem</button>`}</div>
+   <p class="note" style="margin:6px 0">Live: new and updated orders appear on their own (checked every 15 s, last <span id="wo-stamp">${WO_CHECKED ? WO_CHECKED.toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false}) : 'just now'}</span>) <button class="sm" id="wo-sync">↻ Check now</button></p>
    ${tech ? `<p class="note" style="margin:6px 0">Signed in as <b>${esc(ME)}</b>${B.course.privacy?.tech_sees === 'assigned' && COURSE_ROLE === 'technician' ? ' · you see the orders assigned to you' : ''}</p>` : ''}
    ${list.map(w => { const pl = placeOf(w.coords, w.asset_id), d = myPos ? map.distance(myPos, w.coords) : null;
      return `<div class="card wo-c" data-wo="${w.id}" style="border-left:6px solid ${WO_PRI[w.priority][1]}"><div class="row"><b class="grow">${esc(w.title)}</b><span class="badge ${WO_ST[w.status][1]}">${WO_ST[w.status][0]}</span></div>
@@ -1011,7 +1044,9 @@ function renderWO() {
       <div class="note">📍 ${esc(pl.text)}${d != null ? ` · <b>${Math.round(d * 1.0936)} yd ${compass(myPos, w.coords)}</b>` : ''}</div>
       <div class="wo-snip">${esc((w.note || '').slice(0, 140))}${(w.note || '').length > 140 ? '…' : ''}</div>
       <div class="note">${w.assigned_to ? 'Assigned to ' + esc(w.assigned_to) : 'Unassigned'} · ${fmtD((w.updates.at(-1) || w).at || w.created_at)}</div></div>`; }).join('') || '<p class="note">Nothing here.</p>'}</div>`;
+  updateWOBadge();
   $('#v-wo').onclick = e => { const f = e.target.closest('[data-f]'); if (f) { woFilter = f.dataset.f; return renderWO(); }
+    if (e.target.id === 'wo-sync') { e.target.disabled = true; return syncWO().then(() => { toast('Work orders up to date'); renderWO(); }); }
     if (e.target.id === 'wo-new') { goMap(); return startReport(null); }
     if (e.target.id === 'wo-near') { if (!window.isSecureContext) toast('Phone GPS needs an https link'); return navigator.geolocation?.getCurrentPosition(p => { myPos = [p.coords.latitude, p.coords.longitude]; myPos.acc = p.coords.accuracy; renderWO(); }, err => toast('Location unavailable: ' + err.message), {enableHighAccuracy: true, timeout: 10000}); }
     const c = e.target.closest('[data-wo]'); if (c) { goMap(); select('wo', c.dataset.wo); } };
