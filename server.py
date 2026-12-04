@@ -548,6 +548,17 @@ def do_import(course, kind, rows, commit):
     return {"valid": len(ok), "errors": errors, "duplicates": dupes, "preview": [r for _, r in ok[:15]], "committed": commit}
 
 
+def save_photo(data_url, prefix):
+    """Field photos go to private/ (git-ignored). The in-browser demo has no disk, so it keeps the image inline."""
+    if os.environ.get("FAIRWAY_INLINE_PHOTOS"):
+        return data_url
+    fn = f"{prefix}-{uuid.uuid4().hex[:8]}.jpg"
+    os.makedirs(os.path.join(ROOT, "private"), exist_ok=True)
+    with open(os.path.join(ROOT, "private", fn), "wb") as f:
+        f.write(base64.b64decode(data_url.split(",")[-1]))
+    return "/private/" + fn
+
+
 # ------------------------------------------------------------------ http
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -659,11 +670,7 @@ class H(BaseHTTPRequestHandler):
                     a = get(cid, "asset", b["asset_id"])
                     rec = {"at": now, "who": who, "action": b.get("action"), "notes": b.get("notes"), "status": b.get("status")}
                     if b.get("photo"):
-                        fn = f"svc-{uuid.uuid4().hex[:8]}.jpg"
-                        os.makedirs(os.path.join(ROOT, "private"), exist_ok=True)
-                        with open(os.path.join(ROOT, "private", fn), "wb") as f:
-                            f.write(base64.b64decode(b["photo"].split(",")[-1]))
-                        rec["photo"] = "/private/" + fn
+                        rec["photo"] = save_photo(b["photo"], "svc")
                     if b.get("gps"):
                         rec["gps"] = b["gps"]
                         a["history"].append({"at": now, "who": who, "what": "location corrected from phone GPS", "before": {"geom": a["geom"]}})
@@ -721,11 +728,7 @@ class H(BaseHTTPRequestHandler):
                     else:  # update: status change, note, photo, reassignment
                         u = {"at": now, "who": who, "status": b.get("status") or w["status"], "note": b.get("note") or ""}
                         if b.get("photo"):
-                            fn = f"wo-{uuid.uuid4().hex[:8]}.jpg"
-                            os.makedirs(os.path.join(ROOT, "private"), exist_ok=True)
-                            with open(os.path.join(ROOT, "private", fn), "wb") as f:
-                                f.write(base64.b64decode(b["photo"].split(",")[-1]))
-                            u["photo"] = "/private/" + fn
+                            u["photo"] = save_photo(b["photo"], "wo")
                         if b.get("gps"):
                             u["gps"] = b["gps"]
                         for k in ("assigned_to", "priority"):
