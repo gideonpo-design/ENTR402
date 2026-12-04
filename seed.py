@@ -112,6 +112,130 @@ class _Line:
         return best[0], best[1] * best[2]
 
 
+def _xsections(line, polys, step=8.0, reach=60.0):
+    """Cross-sections of fairway polygons along a hole line: [(s, d_right_edge, d_left_edge)], offsets in metres
+    (left of play positive). Lightly smoothed so pipes and head rows follow the real fairway shape."""
+    out = []
+    s = 0.0
+    while s <= line.L:
+        i, _ = line.seg(s)
+        a, b = line.p[i], line.p[i + 1]
+        n = math.hypot(b[0] - a[0], b[1] - a[1]) or 1
+        nx, ny = -(b[1] - a[1]) / n, (b[0] - a[0]) / n
+        o = line.at(s)
+        hits = []
+        for poly in polys:
+            for k in range(len(poly)):
+                p1, p2 = poly[k - 1], poly[k]
+                ex, ey = p2[0] - p1[0], p2[1] - p1[1]
+                den = nx * ey - ny * ex
+                if abs(den) < 1e-9:
+                    continue
+                d = ((p1[0] - o[0]) * ey - (p1[1] - o[1]) * ex) / den
+                u = ((p1[0] - o[0]) * ny - (p1[1] - o[1]) * nx) / den
+                if 0 <= u <= 1 and abs(d) <= reach:
+                    hits.append(d)
+        if len(hits) >= 2:
+            out.append([s, min(hits), max(hits)])
+        s += step
+    for j in range(1, 3):  # two passes of 3-point smoothing
+        out = [[r[0]] + [sum(x[j2] for x in out[max(0, i - 1): i + 2]) / len(out[max(0, i - 1): i + 2]) for j2 in (1, 2)]
+               for i, r in enumerate(out)]
+    return out
+
+
+def _edge(xs, s, tol=20.0):
+    """(d_right, d_left) at arc length s, interpolated; None when s is not alongside the fairway."""
+    if not xs or s < xs[0][0] - tol or s > xs[-1][0] + tol:
+        return None
+    if s <= xs[0][0]:
+        return xs[0][1], xs[0][2]
+    for a, b in zip(xs, xs[1:]):
+        if a[0] <= s <= b[0]:
+            t = (s - a[0]) / ((b[0] - a[0]) or 1)
+            return a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])
+    return xs[-1][1], xs[-1][2]
+
+
+def _pip(pt, poly):
+    x, y = pt
+    ins = False
+    for i in range(len(poly)):
+        x1, y1 = poly[i]
+        x2, y2 = poly[i - 1]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            ins = not ins
+    return ins
+
+
+def _nearest_on_poly(pt, poly):
+    best = None
+    for i in range(len(poly)):
+        a, b = poly[i - 1], poly[i]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        t = max(0.0, min(1.0, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / ((dx * dx + dy * dy) or 1)))
+        q = (a[0] + t * dx, a[1] + t * dy)
+        d = math.dist(pt, q)
+        if best is None or d < best[0]:
+            best = (d, q)
+    return best
+
+
+def _around(poly, qa, qb, clear):
+    """Route from qa to qb around the obstacle's convex outline, the shorter way, pushed `clear` m outward
+    (convex, so the outward push never folds back into a kidney-shaped bunker)."""
+    poly = _hull(poly)
+    qa, qb = _nearest_on_poly(qa, poly)[1], _nearest_on_poly(qb, poly)[1]
+    c = _cen(poly)
+    n = len(poly)
+
+    def edge_of(q):
+        return min(range(n), key=lambda i: _nearest_on_poly(q, [poly[i - 1], poly[i]])[0])
+    ea, eb = edge_of(qa), edge_of(qb)
+    fwd, i = [], ea
+    while i != eb:
+        fwd.append(poly[i]); i = (i + 1) % n
+    bwd, i = [], (ea - 1) % n
+    while i != (eb - 1) % n:
+        bwd.append(poly[i]); i = (i - 1) % n
+    length = lambda seq: sum(math.dist(x, y) for x, y in zip([qa] + seq, seq + [qb]))
+    route = fwd if length(fwd) <= length(bwd) else bwd
+    out = lambda v: (v[0] + (v[0] - c[0]) / (math.dist(v, c) or 1) * clear, v[1] + (v[1] - c[1]) / (math.dist(v, c) or 1) * clear)
+    return [out(qa)] + [out(v) for v in route] + [out(qb)]
+
+
+def _avoid(path, obstacles, clear=3.0):
+    """Densify a pipe route; wherever it runs through a green, bunker or pond, detour around that feature's
+    edge the shorter way. Keeps buried pipe out of putting surfaces, sand and water."""
+    pts = []
+    for a, b in zip(path, path[1:]):
+        n = max(1, int(math.dist(a, b) / 3))
+        pts += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n)]
+    pts.append(path[-1])
+    for _ in range(30):
+        hit = None
+        for poly, box in obstacles:
+            ins = [i for i, (x, y) in enumerate(pts) if 0 < i < len(pts) - 1 and box[0] <= x <= box[2] and box[1] <= y <= box[3] and _pip((x, y), poly)]
+            if ins:
+                hit = (poly, ins[0], ins[-1])
+                break
+        if not hit:
+            break
+        poly, i0, i1 = hit
+        qa = _nearest_on_poly(pts[i0 - 1], poly)[1]
+        qb = _nearest_on_poly(pts[i1 + 1], poly)[1]
+        det = _around(poly, qa, qb, clear)
+        pts = pts[:i0] + det + pts[i1 + 1:]
+    out = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        a, b, c = out[-1], pts[i], pts[i + 1]
+        cross = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / (math.dist(a, c) or 1)
+        if cross > 0.25 or math.dist(a, b) > 40:
+            out.append(b)
+    out.append(pts[-1])
+    return out
+
+
 def build_um():
     """U-M network on the real OSM routing. Turf polygons (greens, tees, fairways, bunkers) are
     OpenStreetMap features; every pipe, head, valve and wire position is SIMULATED and labelled."""
@@ -148,7 +272,20 @@ def build_um():
     A(id="WX-1", kind="weather_station", label="On-site weather station", geom={"type": "Point", "xy": (px - 45, py - 35)},
       props={"model": "Simulated station"}, upstream=None, source="simulated", verification="unreviewed")
 
-    junctions, sat_xys, hole_lines, hole_hw = {}, {}, {}, {}
+    junctions, sat_xys, hole_lines, hole_xs = {}, {}, {}, {}
+    bbox = lambda poly: (min(p[0] for p in poly), min(p[1] for p in poly), max(p[0] for p in poly), max(p[1] for p in poly))
+    obstacles = [(pl, bbox(pl)) for pl in ([[Q(p) for p in g["poly"]] for g in osm["greens"]] + [[Q(p) for p in g] for g in osm.get("practice_greens", [])]
+                                          + [[Q(p) for p in b] for b in osm["bunkers"]] + [[Q(p) for p in w] for w in osm["water"]])]
+    all_fw = [[Q(p) for p in f["poly"]] for f in osm["fairways"]]
+    on_fairway = lambda xy: any(_pip(xy, f) or _nearest_on_poly(xy, f)[0] <= 4 for f in all_fw)
+    GAP = 10.0  # mainline runs this far outside the real fairway edge, in the right-hand rough
+
+    def rough_d(n_, s_, side=-1, gap=GAP):
+        e = _edge(hole_xs.get(n_), s_)
+        if e is None:
+            return side * (12 + gap)
+        return e[0] - gap if side < 0 else e[1] + gap
+
     for oh in osm["holes"]:
         n, par = oh["number"], oh["par"]
         line = _Line([Q(p) for p in oh["line"]])
@@ -160,6 +297,9 @@ def build_um():
         tees = [t for t in tees if math.dist(_cen(t), tee_xy) < 90] or [[(tee_xy[0] + 8 * math.cos(a / 5 * math.pi), tee_xy[1] + 5 * math.sin(a / 5 * math.pi)) for a in range(10)]]
         main_tee = min(tees, key=lambda t: math.dist(_cen(t), tee_xy))
         fws = [[Q(p) for p in f["poly"]] for f in osm["fairways"] if f["hole"] == n]
+        # keep only fairways that actually straddle this hole's line of play (OSM tagging can attach a neighbour's)
+        fws = [f for f in fws if sorted(abs(line.project(v)[1]) for v in f)[len(f) // 2] < 35]
+        hole_xs[n] = _xsections(line, fws) if fws else []
         holes.append({"id": f"H{n:02d}", "number": n, "par": par, "tee": P(*tee_xy), "green": P(*green_xy),
                       "centerline": LL(line.p), "green_poly": LL(gpts), "tee_poly": LL(main_tee), "tee_polys": [LL(t) for t in tees],
                       "fairway_polys": [LL(f) for f in fws], "length_yd": round(line.L * 1.0936), "osm_id": oh.get("osm_id"),
@@ -171,7 +311,14 @@ def build_um():
         A(id=f"SAT-{sat}", kind="controller", label=f"Satellite {sat}", geom={"type": "Point", "xy": sxy},
           props={"manufacturer": "Toro", "model": "Network 8000 satellite", "wiring": "24 VAC #14 hot + #12 common", "supply": "120 V"},
           upstream="CTRL", source="as-built-1992-legend", verification="legend-only", hole=n)
-        jxy = line.at(line.L * 0.35, -24 if par != 3 else -18)
+        jxy = line.at(line.L * 0.35, rough_d(n, line.L * 0.35))
+        for _ in range(4):  # valve boxes never sit in sand, water or on a green
+            inside = next((pl for pl, bx in obstacles if bx[0] <= jxy[0] <= bx[2] and bx[1] <= jxy[1] <= bx[3] and _pip(jxy, pl)), None)
+            if not inside:
+                break
+            q = _nearest_on_poly(jxy, inside)[1]
+            v = (q[0] - jxy[0], q[1] - jxy[1]); nv = math.hypot(*v) or 1
+            jxy = (q[0] + v[0] / nv * 3, q[1] + v[1] / nv * 3)
         junctions[n] = jxy
         iv = f"IV-{n:02d}"
         A(id=iv, kind="isolation_valve", label=f"Gate valve {iv}", geom={"type": "Point", "xy": jxy},
@@ -227,23 +374,33 @@ def build_um():
              [jxy, line.at(line.project(tee_heads[-1])[0], -3)] + tee_heads[::-1], gpm=60.0)
         for xy in tee_heads:
             head(f"T{n:02d}", xy, 4, "tee")
-        # ---- fairway: left/right irrigated strips spanning the OSM fairway extent
-        if fws:
-            proj = [line.project(v) for f in fws for v in f]
-            s0, s1 = max(0, min(p[0] for p in proj)), min(line.L, max(p[0] for p in proj))
-            ds = sorted(abs(p[1]) for p in proj)
-            hw = max(12.0, min(28.0, ds[int(len(ds) * 0.75)]))
-            hole_hw[n] = hw
-            stations = [s0 + (s1 - s0) * i / 12 for i in range(13)]
+        # ---- fairway: left/right zones split down the real fairway's middle; head rows at its quarter lines
+        xs = hole_xs[n]
+        if len(xs) >= 3:
+            s0, s1 = xs[0][0], xs[-1][0]
+            mid = [(r[1] + r[2]) / 2 for r in xs]
             for side, sgn in (("L", 1), ("R", -1)):
-                strip = [line.at(s, 0) for s in stations] + [line.at(s, sgn * hw) for s in reversed(stations)]
+                edge = [r[2] if sgn > 0 else r[1] for r in xs]
+                strip = [line.at(r[0], m) for r, m in zip(xs, mid)] + [line.at(r[0], e) for r, e in reversed(list(zip(xs, edge)))]
                 cnt = max(3, int((s1 - s0) / 24) + 1)
-                row = [line.at(s0 + 8 + i * (s1 - s0 - 16) / max(1, cnt - 1), sgn * hw * 0.55) for i in range(cnt)]
-                foot = line.at(line.project(jxy)[0], sgn * hw * 0.55)
+                row = []
+                for i in range(cnt):
+                    st = s0 + 6 + i * (s1 - s0 - 12) / max(1, cnt - 1)
+                    dr, dl = _edge(xs, st)
+                    c = (dr + dl) / 2
+                    row.append(line.at(st, c + (dl - c) / 2 if sgn > 0 else c - (c - dr) / 2))
+                row = [xy for xy in row if on_fairway(xy)] or row[:1]  # no fairway heads stranded out in the rough
+                sj = min(max(line.project(jxy)[0], s0), s1)
+                dr, dl = _edge(xs, sj)
+                c = (dr + dl) / 2
+                foot = line.at(sj, c + (dl - c) / 2 if sgn > 0 else c - (c - dr) / 2)
+                k0 = min(range(len(row)), key=lambda i: math.dist(row[i], foot))
                 zid = f"F{n:02d}{side}"
-                zone(zid, f"Fairway {n} {'left' if sgn > 0 else 'right'}", "fairway", sqft((s1 - s0) * hw), strip,
-                     [jxy, foot, row[0]] + row[1:], gpm=round(min(cnt, 4) * 39.0 * 0.6, 1),
-                     geometry_source="Strip along OSM centreline over OSM fairway extent")
+                area = sum(abs(e - m) * 8 for e, m in zip(edge, mid))
+                # lateral: valve → across to the row → up the row, back, and down the row
+                zone(zid, f"Fairway {n} {'left' if sgn > 0 else 'right'}", "fairway", sqft(area), strip,
+                     [jxy, foot] + row[k0::-1] + row[1:], gpm=round(min(cnt, 4) * 39.0 * 0.6, 1),
+                     geometry_source="Half of the OSM fairway polygon, split down its measured centre")
                 for xy in row:
                     head(zid, xy, 1, side)
         # control routes
@@ -261,16 +418,21 @@ def build_um():
         if n - 1 in hole_lines:
             pl_ = hole_lines[n - 1]
             s_prev = pl_.project(prev)[0]
-            path += [pl_.at(s, -24) for s in (s_prev + (pl_.L - s_prev) * t for t in (0.33, 0.66, 1.0))]
-        path += [ln.at(0, -24), ln.at(ln.L * 0.18, -24), junctions[n]]
-        A(id=f"ML-{n:02d}", kind="mainline", label=f"Mainline → IV-{n:02d}", geom={"type": "Line", "xy": path},
+            for t in (0.2, 0.4, 0.6, 0.8, 1.0):
+                st = s_prev + (pl_.L - s_prev) * t
+                path.append(pl_.at(st, rough_d(n - 1, st)))
+        for t in (0.0, 0.1, 0.2, 0.28):
+            st = ln.L * t
+            path.append(ln.at(st, rough_d(n, st)))
+        path.append(junctions[n])
+        A(id=f"ML-{n:02d}", kind="mainline", label=f"Mainline → IV-{n:02d}", geom={"type": "Line", "xy": _avoid(path, obstacles)},
           props={"material": "PVC Class 160 (legend)", "size": size + " (simulated)", "diameter_in": int(size.split()[0])},
           upstream=prev_id, source="simulated", verification="unreviewed", hole=n)
         prev, prev_id = junctions[n], f"ML-{n:02d}"
     l18 = hole_lines[order_n[-1]]
     s18 = l18.project(prev)[0]
-    ret = [prev] + [l18.at(s18 + (l18.L - s18) * t, -24) for t in (0.5, 1.0)] + [(px + 25, py - 9)]
-    A(id="ML-RET", kind="mainline", label="Mainline loop return", geom={"type": "Line", "xy": ret},
+    ret = [prev] + [l18.at(st, rough_d(order_n[-1], st)) for st in (s18 + (l18.L - s18) * t for t in (0.25, 0.5, 0.75, 1.0))] + [(px + 25, py - 9)]
+    A(id="ML-RET", kind="mainline", label="Mainline loop return", geom={"type": "Line", "xy": _avoid(ret, obstacles)},
       props={"material": "PVC Class 160 (legend)", "size": "4 in (simulated)", "diameter_in": 4}, upstream=prev_id,
       source="simulated", verification="unreviewed")
     # comm cable daisy-chains CTRL → SAT-1 → … → SAT-18; 120 V shares the trench (offset for display)
@@ -287,8 +449,8 @@ def build_um():
     l3, l4 = hole_lines[3], hole_lines[4]
     side3 = 1 if l3.project(_cen(l4.p))[1] > 0 else -1
     side4 = 1 if l4.project(_cen(l3.p))[1] > 0 else -1
-    a3 = [l3.at(l3.L * t, side3 * (hole_hw.get(3, 18) + 4)) for t in (0.2, 0.45, 0.7, 0.9)]
-    a4 = [l4.at(l4.L * t, side4 * (hole_hw.get(4, 18) + 4)) for t in (0.1, 0.3, 0.55, 0.8)]
+    a3 = [l3.at(l3.L * t, rough_d(3, l3.L * t, side3, 6)) for t in (0.2, 0.45, 0.7, 0.9)]
+    a4 = [l4.at(l4.L * t, rough_d(4, l4.L * t, side4, 6)) for t in (0.1, 0.3, 0.55, 0.8)]
     rough = a3 + a4
     mid = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(a3, reversed(a4))]
     zones.append(dict({"id": "R0304", "name": "Rough between 3 & 4", "kind": "rough", "holes": [{"hole": 3, "share": 0.5}, {"hole": 4, "share": 0.5}],
