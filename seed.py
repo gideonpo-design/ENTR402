@@ -1,11 +1,13 @@
 """Deterministic demo seed. Everything here is labeled with provenance:
   source='as-built-1992-legend'   equipment models/naming read from the supplied 1992 as-built legend
   source='simulated'              demo placement / telemetry — NOT field data
-Hole placements are approximate (schematic) and must be verified/dragged into place."""
+  source='OpenStreetMap'            hole routing + turf polygons (© OpenStreetMap contributors, ODbL)
+Pipe, head, valve and wire positions are simulated on top of the real OSM routing until traced from the drawings."""
 from __future__ import annotations
 
+import json
 import math
-import random
+import os
 
 SCENARIO_DATE = "2026-07-15"
 SCENARIO_NOW = "2026-07-15T06:00:00-04:00"
@@ -29,7 +31,6 @@ COURSES = [
     ("arcadia", "Arcadia Bluffs Golf Club", "Arcadia, MI", "Arcadia Bluffs", 44.4867, -86.2311, False),
 ]
 
-PARS = [4, 4, 3, 5, 4, 4, 3, 4, 4, 4, 3, 4, 5, 4, 4, 3, 4, 5]
 # Toro models listed in the 1992 as-built legend (Sprinkler Services Co.)
 TORO = [("Toro", "674-06-72", "Gear-driven rotary pop-up VIH", 360, 85, 61.0, 80),
         ("Toro", "654-06-58", "Gear-driven rotary pop-up VIH", 360, 72, 39.0, 80),
@@ -38,98 +39,146 @@ TORO = [("Toro", "674-06-72", "Gear-driven rotary pop-up VIH", 360, 85, 61.0, 80
         ("Toro", "634-06-91", "Gear-driven rotary pop-up VIH", 360, 60, 28.0, 70)]
 
 
-def mk_proj(lat0, lng0):
-    k = 111320.0
-    c = math.cos(math.radians(lat0))
-    return lambda x, y: [round(lat0 + y / k, 7), round(lng0 + x / (k * c), 7)]
+def _geo():
+    """Helpers in a local metric frame (x east, y north) around the course centre."""
+    lat0, lng0 = 42.2585, -83.7450
+    k, c = 111320.0, math.cos(math.radians(42.2585))
+    P = lambda x, y: [round(lat0 + y / k, 7), round(lng0 + x / (k * c), 7)]
+    Q = lambda ll: ((ll[1] - lng0) * k * c, (ll[0] - lat0) * k)
+    return P, Q
 
 
-def ring(P, cx, cy, rx, ry, n=16, rot=0.0):
-    pts = []
-    for i in range(n):
-        a = 2 * math.pi * i / n
-        x, y = rx * math.cos(a), ry * math.sin(a)
-        xr = x * math.cos(rot) - y * math.sin(rot)
-        yr = x * math.sin(rot) + y * math.cos(rot)
-        pts.append(P(cx + xr, cy + yr))
-    return pts
+def _poly_area(pts):
+    return abs(sum(pts[i][0] * pts[i - 1][1] - pts[i - 1][0] * pts[i][1] for i in range(len(pts)))) / 2
+
+
+def _cen(pts):
+    return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+
+
+def _hull(pts):
+    pts = sorted(set(pts))
+    if len(pts) < 3:
+        return pts
+    cross = lambda o, a, b: (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, up = [], []
+    for p in pts:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(pts):
+        while len(up) >= 2 and cross(up[-2], up[-1], p) <= 0:
+            up.pop()
+        up.append(p)
+    return lo[:-1] + up[:-1]
+
+
+class _Line:
+    """Polyline with arc-length parameterisation, used for hole centrelines."""
+    def __init__(self, pts):
+        self.p = pts
+        self.cum = [0.0]
+        for a, b in zip(pts, pts[1:]):
+            self.cum.append(self.cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+        self.L = self.cum[-1]
+
+    def seg(self, s):
+        s = max(0.0, min(self.L, s))
+        for i in range(len(self.p) - 1):
+            if s <= self.cum[i + 1] or i == len(self.p) - 2:
+                return i, s - self.cum[i]
+        return len(self.p) - 2, 0.0
+
+    def at(self, s, d=0.0):
+        """Point at arc length s, offset d metres to the LEFT of travel (negative = right)."""
+        i, t = self.seg(s)
+        a, b = self.p[i], self.p[i + 1]
+        n = math.hypot(b[0] - a[0], b[1] - a[1]) or 1
+        ux, uy = (b[0] - a[0]) / n, (b[1] - a[1]) / n
+        return (a[0] + ux * t - uy * d, a[1] + uy * t + ux * d)
+
+    def project(self, q):
+        best = None
+        for i in range(len(self.p) - 1):
+            a, b = self.p[i], self.p[i + 1]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            n2 = dx * dx + dy * dy or 1
+            t = max(0.0, min(1.0, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / n2))
+            fx, fy = a[0] + t * dx, a[1] + t * dy
+            dist = math.hypot(q[0] - fx, q[1] - fy)
+            side = 1 if dx * (q[1] - a[1]) - dy * (q[0] - a[0]) >= 0 else -1
+            if best is None or dist < best[1]:
+                best = (self.cum[i] + t * math.sqrt(n2), dist, side)
+        return best[0], best[1] * best[2]
 
 
 def build_um():
-    rnd = random.Random(1992)
-    P = mk_proj(42.2584, -83.7451)
-    W, H = 720.0, 1180.0
-    cols, rows = 3, 6
-    cw, ch = W / cols, H / rows
+    """U-M network on the real OSM routing. Turf polygons (greens, tees, fairways, bunkers) are
+    OpenStreetMap features; every pipe, head, valve and wire position is SIMULATED and labelled."""
+    P, Q = _geo()
+    osm = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "geo", "um_osm.json")))
+    terrain = {}
+    tp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "geo", "um_zone_terrain.json")
+    if os.path.exists(tp):
+        terrain = json.load(open(tp)).get("zones", {})
     holes, zones, assets = [], [], []
-    order = []
-    for r in range(rows):
-        cs = range(cols) if r % 2 == 0 else range(cols - 1, -1, -1)
-        for c in cs:
-            order.append((r, c))
-    pump_xy = (-60.0, H / 2 + 40)  # north edge near clubhouse / Stadium Blvd
     A = lambda **kw: assets.append(kw)
-    A(id="SRC-1", kind="water_source", label="Water source", geom={"type": "Point", "xy": (-110, H / 2 + 60)},
+    LL = lambda pts: [P(*p) for p in pts]
+    sqft = lambda m2: int(round(m2 * 10.7639))
+
+    # clubhouse / pump compound — between 1st tee, 10th tee and 18th green (location simulated)
+    pump = Q([42.2631, -83.7436])
+    px, py = pump
+    A(id="SRC-1", kind="water_source", label="Water source", geom={"type": "Point", "xy": (px - 30, py + 6)},
       props={"type": "Unknown", "note": "Source type not shown on supplied drawings"}, upstream=None, source="simulated", verification="unreviewed")
-    A(id="PS-1", kind="pump_station", label="Pump station", geom={"type": "Point", "xy": pump_xy},
-      props={"rated_gpm": 1000, "manufacturer": "Unknown", "model": "Unknown"}, upstream="SRC-1", source="simulated", verification="unreviewed")
-    A(id="BF-1", kind="backflow", label="Backflow preventer", geom={"type": "Point", "xy": (pump_xy[0] + 15, pump_xy[1])},
+    A(id="PS-1", kind="pump_station", label="Pump station", geom={"type": "Point", "xy": (px, py)},
+      props={"rated_gpm": 900, "manufacturer": "Unknown", "model": "Unknown"}, upstream="SRC-1", source="simulated", verification="unreviewed")
+    A(id="BF-1", kind="backflow", label="Backflow preventer", geom={"type": "Point", "xy": (px + 9, py - 3)},
       props={"model": "Unknown"}, upstream="PS-1", source="simulated", verification="unreviewed")
-    A(id="MV-1", kind="main_valve", label="Master valve", geom={"type": "Point", "xy": (pump_xy[0] + 28, pump_xy[1])},
+    A(id="MV-1", kind="main_valve", label="Master valve", geom={"type": "Point", "xy": (px + 17, py - 6)},
       props={"model": "Unknown"}, upstream="BF-1", source="simulated", verification="unreviewed")
-    A(id="FM-1", kind="flow_meter", label="Flow meter FM-1", geom={"type": "Point", "xy": (pump_xy[0] + 40, pump_xy[1])},
+    A(id="FM-1", kind="flow_meter", label="Flow meter FM-1", geom={"type": "Point", "xy": (px + 25, py - 9)},
       props={"model": "Unknown", "baseline_psi": 78}, upstream="MV-1", source="simulated", verification="unreviewed")
-    A(id="PT-1", kind="pressure_sensor", label="Pressure transducer PT-1", geom={"type": "Point", "xy": (pump_xy[0] + 48, pump_xy[1] - 8)},
+    A(id="PT-1", kind="pressure_sensor", label="Pressure transducer PT-1", geom={"type": "Point", "xy": (px + 31, py - 15)},
       props={"baseline_psi": 78}, upstream="FM-1", source="simulated", verification="unreviewed")
-    A(id="CTRL", kind="controller", label="Central controller (Toro Network 8000)", geom={"type": "Point", "xy": (-40, H / 2 + 70)},
+    ctrl_xy = (px - 22, py - 22)
+    A(id="CTRL", kind="controller", label="Central controller (Toro Network 8000)", geom={"type": "Point", "xy": ctrl_xy},
       props={"manufacturer": "Toro", "model": "Network 8000 central", "wiring": "Paige P7162D armored comm cable to satellites"},
       upstream=None, source="as-built-1992-legend", verification="legend-only")
-    A(id="WX-1", kind="weather_station", label="On-site weather station", geom={"type": "Point", "xy": (-20, H / 2 + 90)},
+    A(id="WX-1", kind="weather_station", label="On-site weather station", geom={"type": "Point", "xy": (px - 45, py - 35)},
       props={"model": "Simulated station"}, upstream=None, source="simulated", verification="unreviewed")
 
-    main_pts = [pump_xy]
-    sat_ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
-    for i, (r, c) in enumerate(order):
-        n = i + 1
-        x0, y0 = c * cw - W / 2, H / 2 - (r + 1) * ch
-        par = PARS[i]
-        north = (i % 2 == 0)
-        mx = x0 + cw / 2
-        if par == 3:
-            tee = (mx - 20, y0 + (ch * 0.75 if north else ch * 0.3))
-            green = (mx + 15, y0 + (ch * 0.3 if north else ch * 0.75))
-        else:
-            tee = (x0 + cw * 0.3, y0 + (ch * 0.92 if north else ch * 0.08))
-            green = (x0 + cw * 0.7, y0 + (ch * 0.08 if north else ch * 0.92))
-        dx, dy = green[0] - tee[0], green[1] - tee[1]
-        L = math.hypot(dx, dy)
-        ux, uy = dx / L, dy / L
-        nx, ny = -uy, ux
-        rot = math.atan2(dy, dx)
-        hid = f"H{n:02d}"
-        holes.append({"id": hid, "number": n, "par": par, "tee": P(*tee), "green": P(*green),
-                      "centerline": [P(*tee), P(*green)],
-                      "fairway": [P(tee[0] + ux * 40 + nx * s * 18, tee[1] + uy * 40 + ny * s * 18) for s in (1,)] and
-                      [P(tee[0] + ux * 45 + nx * 18, tee[1] + uy * 45 + ny * 18), P(green[0] - ux * 30 + nx * 20, green[1] - uy * 30 + ny * 20),
-                       P(green[0] - ux * 30 - nx * 20, green[1] - uy * 30 - ny * 20), P(tee[0] + ux * 45 - nx * 18, tee[1] + uy * 45 - ny * 18)]
-                      if par != 3 else [],
-                      "green_poly": ring(P, green[0], green[1], 16, 12, 14, rot),
-                      "tee_poly": ring(P, tee[0], tee[1], 9, 5, 10, rot),
-                      "placement": "approximate — schematic, not yet verified against course reference"})
-        sat = sat_ids[i]
-        sat_xy = (tee[0] + nx * 30, tee[1] + ny * 30)
-        A(id=f"SAT-{sat}", kind="controller", label=f"Satellite {sat}", geom={"type": "Point", "xy": sat_xy},
+    junctions, sat_xys, hole_lines, hole_hw = {}, {}, {}, {}
+    for oh in osm["holes"]:
+        n, par = oh["number"], oh["par"]
+        line = _Line([Q(p) for p in oh["line"]])
+        hole_lines[n] = line
+        tee_xy, green_xy = line.p[0], line.p[-1]
+        gpoly = next((g["poly"] for g in osm["greens"] if g["hole"] == n), None)
+        gpts = [Q(p) for p in gpoly] if gpoly else [(green_xy[0] + 14 * math.cos(a / 8 * math.pi), green_xy[1] + 11 * math.sin(a / 8 * math.pi)) for a in range(16)]
+        tees = [[Q(p) for p in t["poly"]] for t in osm["tees"] if t["hole"] == n]
+        tees = [t for t in tees if math.dist(_cen(t), tee_xy) < 90] or [[(tee_xy[0] + 8 * math.cos(a / 5 * math.pi), tee_xy[1] + 5 * math.sin(a / 5 * math.pi)) for a in range(10)]]
+        main_tee = min(tees, key=lambda t: math.dist(_cen(t), tee_xy))
+        fws = [[Q(p) for p in f["poly"]] for f in osm["fairways"] if f["hole"] == n]
+        holes.append({"id": f"H{n:02d}", "number": n, "par": par, "tee": P(*tee_xy), "green": P(*green_xy),
+                      "centerline": LL(line.p), "green_poly": LL(gpts), "tee_poly": LL(main_tee), "tee_polys": [LL(t) for t in tees],
+                      "fairway_polys": [LL(f) for f in fws], "length_yd": round(line.L * 1.0936), "osm_id": oh.get("osm_id"),
+                      "placement": "OpenStreetMap routing (golf=hole, ODbL) — tees/greens/fairways from OSM polygons; verify against scorecard"})
+        sat = n
+        # satellite beside the main tee, on the right of play
+        sxy = line.at(min(18, line.L * 0.1), -32)
+        sat_xys[n] = sxy
+        A(id=f"SAT-{sat}", kind="controller", label=f"Satellite {sat}", geom={"type": "Point", "xy": sxy},
           props={"manufacturer": "Toro", "model": "Network 8000 satellite", "wiring": "24 VAC #14 hot + #12 common", "supply": "120 V"},
           upstream="CTRL", source="as-built-1992-legend", verification="legend-only", hole=n)
-        # mainline + isolation gate valve per hole
-        junction = (tee[0] + ux * L * 0.5, tee[1] + uy * L * 0.5)
-        main_pts.append(junction)
+        jxy = line.at(line.L * 0.35, -24 if par != 3 else -18)
+        junctions[n] = jxy
         iv = f"IV-{n:02d}"
-        A(id=iv, kind="isolation_valve", label=f"Gate valve {iv}", geom={"type": "Point", "xy": junction},
-          props={"size": "Unknown", "type": "Gate valve (legend)"}, upstream="ML-1", source="simulated", verification="unreviewed", hole=n)
+        A(id=iv, kind="isolation_valve", label=f"Gate valve {iv}", geom={"type": "Point", "xy": jxy},
+          props={"size": "Unknown", "type": "Gate valve (legend)"}, upstream=f"ML-{n:02d}", source="simulated", verification="unreviewed", hole=n)
         sta = [0]
 
-        def head(zone_id, xy, model_idx, kind, row):
+        def head(zone_id, xy, model_idx, row):
             sta[0] += 1
             m = TORO[model_idx]
             hid_ = f"{sat}-{sta[0]}"
@@ -138,103 +187,177 @@ def build_um():
                      "rated_gpm": m[5], "rated_psi": m[6], "controller": f"SAT-{sat}", "station": sta[0], "status": "ok",
                      "vih": True, "row": row},
               upstream=zone_id, zone=zone_id, source="simulated", verification="unreviewed", hole=n)
-            return m[5]
+            return xy
 
-        def zone(zid, name, kind, area, holes_, **kw):
-            z = {"id": zid, "name": name, "kind": kind, "holes": holes_, "area_sqft": area, "anchor": None}
+        def zone(zid, name, kind, area, poly, lat_xy, holes_=None, **kw):
+            z = {"id": zid, "name": name, "kind": kind, "holes": holes_ or [{"hole": n, "share": 1.0}], "area_sqft": area,
+                 "anchor": None, "poly": LL(poly), "geometry_source": kw.pop("geometry_source", "OpenStreetMap polygon")}
             z.update(ZONE_DEFAULTS[kind])
             z.update(kw)
             zones.append(z)
-            # zone "valve" = lateral junction: VIH heads are their own valves
-            A(id=f"LAT-{zid}", kind="lateral", label=f"Lateral {zid}", geom={"type": "Line", "xy": []},
-              props={"material": "PVC Class 160 (legend)"}, upstream=iv, zone=zid, source="simulated", verification="unreviewed", hole=n)
+            A(id=f"LAT-{zid}", kind="lateral", label=f"Lateral {zid}", geom={"type": "Line", "xy": lat_xy},
+              props={"material": "PVC Class 160 (legend)", "size": "1½–2 in (simulated)"}, upstream=iv, zone=zid,
+              source="simulated", verification="unreviewed", hole=n)
             return z
 
-        # green
-        gz = zone(f"G{n:02d}", f"Green {n}", "green", 6200, [{"hole": n, "share": 1.0}])
-        gpm = 0
-        for k in range(6):
-            a = 2 * math.pi * k / 6 + rot
-            gpm += head(gz["id"], (green[0] + 24 * math.cos(a), green[1] + 20 * math.sin(a)), 3, "green", "ring") * 0 + 15
-        gz["gpm"] = 90.0
-        lat_xy = [junction] + [(green[0] + 24 * math.cos(2 * math.pi * k / 6 + rot), green[1] + 20 * math.sin(2 * math.pi * k / 6 + rot)) for k in range(7)]
-        assets[-7]["geom"]["xy"] = lat_xy  # the LAT- record appended before heads
-        # tee
-        tz_ = zone(f"T{n:02d}", f"Tee {n}", "tee", 4500, [{"hole": n, "share": 1.0}])
-        lat = [junction]
-        for k in (-1, 0, 1):
-            xy = (tee[0] + ux * k * 10 + nx * 14, tee[1] + uy * k * 10 + ny * 14)
-            head(tz_["id"], xy, 4, "tee", "tee")
-            lat.append(xy)
-        tz_["gpm"] = 60.0
-        assets[-4]["geom"]["xy"] = lat
-        # fairway rows (not on par 3)
-        if par != 3:
+        # ---- green: ring of 6 VIH heads just outside the OSM green edge
+        gc = _cen(gpts)
+        ring_pts = []
+        for kk in range(6):
+            a = 2 * math.pi * kk / 6 + math.atan2(green_xy[1] - tee_xy[1], green_xy[0] - tee_xy[0])
+            r = max(math.dist(gc, v) for v in gpts if abs(math.atan2(v[1] - gc[1], v[0] - gc[0]) - a) % (2 * math.pi) < 0.9 or
+                    abs(math.atan2(v[1] - gc[1], v[0] - gc[0]) - a) % (2 * math.pi) > 2 * math.pi - 0.9) if gpts else 14
+            ring_pts.append((gc[0] + (r + 3) * math.cos(a), gc[1] + (r + 3) * math.sin(a)))
+        near = min(range(6), key=lambda i: math.dist(ring_pts[i], jxy))
+        order = ring_pts[near:] + ring_pts[:near]
+        zone(f"G{n:02d}", f"Green {n}", "green", sqft(_poly_area(gpts)) + 1500, gpts, [jxy] + order + [order[0]], gpm=90.0)
+        for xy in order:
+            head(f"G{n:02d}", xy, 3, "ring")
+        # ---- tees: two heads per tee box, zone outline = hull of all boxes on this hole
+        tee_heads = []
+        for t in tees:
+            tc = _cen(t)
+            s, _ = line.project(tc)
+            w = max(abs(line.project(v)[1] - line.project(tc)[1]) for v in t) + 4
+            tee_heads += [line.at(s, line.project(tc)[1] + w), line.at(s, line.project(tc)[1] - w)]
+        tee_heads = tee_heads[:8]
+        tee_heads.sort(key=lambda h: line.project(h)[0])
+        hull = _hull([v for t in tees for v in t])
+        zone(f"T{n:02d}", f"Tee {n}", "tee", sqft(sum(_poly_area(t) for t in tees)) + 1000, hull,
+             [jxy, line.at(line.project(tee_heads[-1])[0], -3)] + tee_heads[::-1], gpm=60.0)
+        for xy in tee_heads:
+            head(f"T{n:02d}", xy, 4, "tee")
+        # ---- fairway: left/right irrigated strips spanning the OSM fairway extent
+        if fws:
+            proj = [line.project(v) for f in fws for v in f]
+            s0, s1 = max(0, min(p[0] for p in proj)), min(line.L, max(p[0] for p in proj))
+            ds = sorted(abs(p[1]) for p in proj)
+            hw = max(12.0, min(28.0, ds[int(len(ds) * 0.75)]))
+            hole_hw[n] = hw
+            stations = [s0 + (s1 - s0) * i / 12 for i in range(13)]
             for side, sgn in (("L", 1), ("R", -1)):
-                fz = zone(f"F{n:02d}{side}", f"Fairway {n} {'left' if sgn > 0 else 'right'}", "fairway",
-                          int(L * 0.7 * 3.28 * 70), [{"hole": n, "share": 1.0}])
-                cnt = max(4, int(L * 0.7 / 28))
-                lat = [junction]
-                for k in range(cnt):
-                    t = 45 + k * (L - 75) / max(1, cnt - 1)
-                    xy = (tee[0] + ux * t + nx * sgn * 14, tee[1] + uy * t + ny * sgn * 14)
-                    head(fz["id"], xy, 1, "fairway", side)
-                    lat.append(xy)
-                fz["gpm"] = round(min(cnt, 4) * 39.0 * 0.6, 1)  # 60% of heads sequenced on at once (VIH rotation)
-                assets[-(cnt + 1)]["geom"]["xy"] = lat
-        # control routes: comm cable central→satellite, 24V to heads, 120V supply
-        A(id=f"COMM-{sat}", kind="comm_cable", label=f"Comm cable → SAT-{sat}", geom={"type": "Line", "xy": [(-40, H / 2 + 70), sat_xy]},
-          props={"spec": "Paige P7162D armored communication cable (legend)"}, upstream="CTRL", source="simulated", verification="unreviewed", hole=n)
-        A(id=f"PWR-{sat}", kind="power_120v", label=f"120 V supply → SAT-{sat}", geom={"type": "Line", "xy": [(-30, H / 2 + 80), (sat_xy[0] + 4, sat_xy[1] + 4)]},
-          props={"spec": "120 V black/white twisted w/ green ground (legend)"}, upstream=None, source="simulated", verification="unreviewed", hole=n)
-        A(id=f"W24-{sat}", kind="control_wire", label=f"24 VAC field wire SAT-{sat}", geom={"type": "Line", "xy": [sat_xy, junction, green]},
+                strip = [line.at(s, 0) for s in stations] + [line.at(s, sgn * hw) for s in reversed(stations)]
+                cnt = max(3, int((s1 - s0) / 24) + 1)
+                row = [line.at(s0 + 8 + i * (s1 - s0 - 16) / max(1, cnt - 1), sgn * hw * 0.55) for i in range(cnt)]
+                foot = line.at(line.project(jxy)[0], sgn * hw * 0.55)
+                zid = f"F{n:02d}{side}"
+                zone(zid, f"Fairway {n} {'left' if sgn > 0 else 'right'}", "fairway", sqft((s1 - s0) * hw), strip,
+                     [jxy, foot, row[0]] + row[1:], gpm=round(min(cnt, 4) * 39.0 * 0.6, 1),
+                     geometry_source="Strip along OSM centreline over OSM fairway extent")
+                for xy in row:
+                    head(zid, xy, 1, side)
+        # control routes
+        A(id=f"W24-{sat}", kind="control_wire", label=f"24 VAC field wire SAT-{sat}", geom={"type": "Line", "xy": [sxy, jxy, gc]},
           props={"spec": "#14 UF hot per station, #12 UF common (legend)"}, upstream=f"SAT-{sat}", source="simulated", verification="unreviewed", hole=n)
 
-    main_pts.append(pump_xy)
-    A(id="ML-1", kind="mainline", label="Mainline loop", geom={"type": "Line", "xy": main_pts},
-      props={"material": "PVC Class 160 (legend)", "size": "Unknown"}, upstream="FM-1", source="simulated", verification="unreviewed")
-    # shared rough zone spanning holes 3 and 4 (tests no-double-count)
-    h3, h4 = holes[2], holes[3]
-    zones.append(dict({"id": "R0304", "name": "Rough between 3 & 4", "kind": "rough", "holes": [{"hole": 3, "share": 0.5}, {"hole": 4, "share": 0.5}],
-                       "area_sqft": 52000, "anchor": None, "gpm": 120.0}, **ZONE_DEFAULTS["rough"]))
-    # practice green — satellite id > 100 on purpose (non-sequential IDs)
-    pg_xy = (-20, H / 2 + 15)
-    zones.append(dict({"id": "PG", "name": "Practice green", "kind": "practice", "holes": [], "area_sqft": 9000, "anchor": None, "gpm": 75.0},
-                      **ZONE_DEFAULTS["practice"]))
-    A(id="SAT-104", kind="controller", label="Satellite 104 (practice)", geom={"type": "Point", "xy": (pg_xy[0] - 25, pg_xy[1])},
-      props={"manufacturer": "Toro", "model": "Network 8000 satellite"}, upstream="CTRL", source="simulated", verification="unreviewed")
-    for k in range(5):
-        a = 2 * math.pi * k / 5
-        xy = (pg_xy[0] + 22 * math.cos(a), pg_xy[1] + 18 * math.sin(a))
-        A(id=f"104-{k+1}", kind="rotor", label=f"104-{k+1}", geom={"type": "Point", "xy": xy},
-          props={"manufacturer": "Toro", "model": "655-06-33", "type": "Gear-driven rotary pop-up VIH", "nozzle": "Unknown", "arc": 180,
-                 "radius_ft": 62, "rated_gpm": 17.5, "rated_psi": 70, "controller": "SAT-104", "station": k + 1, "status": "ok", "vih": True},
-          upstream="PG", zone="PG", source="simulated", verification="unreviewed")
-    A(id="QC-PG", kind="quick_coupler", label="Quick coupler QC-PG", geom={"type": "Point", "xy": (pg_xy[0] + 30, pg_xy[1] - 10)},
-      props={"model": "Toro 474-00 1\" quick coupler (legend)"}, upstream="ML-1", source="simulated", verification="unreviewed")
-    # soil probes
-    for pid, zid, xyz in (("P-07", "G07", None), ("P-12", "G12", None), ("P-09F", "F09L", None), ("P-04", "G04", None)):
-        h = next(h for h in holes if f"{h['number']:02d}" == zid[1:3])
-        A(id=pid, kind="soil_sensor", label=f"Soil probe {pid}", geom={"type": "Point", "latlng": h["green"] if zid.startswith("G") else h["centerline"][0]},
-          props={"depths_in": [2, 4, 6], "model": "Simulated multi-depth VWC probe"}, upstream=None, zone=zid, source="simulated", verification="unreviewed")
+    # mainline follows the routing 1→18 from the pump compound and returns (loop); diameter tapers
+    order_n = sorted(junctions)
+    prev, prev_id = (px + 25, py - 9), "FM-1"
+    for i, n in enumerate(order_n):
+        size = "8 in" if i < 5 else ("6 in" if i < 12 else "4 in")
+        ln = hole_lines[n]
+        # run down the right-hand rough of the previous hole to its green, cross to this tee, then to the valve
+        path = [prev]
+        if n - 1 in hole_lines:
+            pl_ = hole_lines[n - 1]
+            s_prev = pl_.project(prev)[0]
+            path += [pl_.at(s, -24) for s in (s_prev + (pl_.L - s_prev) * t for t in (0.33, 0.66, 1.0))]
+        path += [ln.at(0, -24), ln.at(ln.L * 0.18, -24), junctions[n]]
+        A(id=f"ML-{n:02d}", kind="mainline", label=f"Mainline → IV-{n:02d}", geom={"type": "Line", "xy": path},
+          props={"material": "PVC Class 160 (legend)", "size": size + " (simulated)", "diameter_in": int(size.split()[0])},
+          upstream=prev_id, source="simulated", verification="unreviewed", hole=n)
+        prev, prev_id = junctions[n], f"ML-{n:02d}"
+    l18 = hole_lines[order_n[-1]]
+    s18 = l18.project(prev)[0]
+    ret = [prev] + [l18.at(s18 + (l18.L - s18) * t, -24) for t in (0.5, 1.0)] + [(px + 25, py - 9)]
+    A(id="ML-RET", kind="mainline", label="Mainline loop return", geom={"type": "Line", "xy": ret},
+      props={"material": "PVC Class 160 (legend)", "size": "4 in (simulated)", "diameter_in": 4}, upstream=prev_id,
+      source="simulated", verification="unreviewed")
+    # comm cable daisy-chains CTRL → SAT-1 → … → SAT-18; 120 V shares the trench (offset for display)
+    prev, prev_c = ctrl_xy, "CTRL"
+    for n in order_n:
+        A(id=f"COMM-{n}", kind="comm_cable", label=f"Comm cable → SAT-{n}", geom={"type": "Line", "xy": [prev, sat_xys[n]]},
+          props={"spec": "Paige P7162D armored communication cable (legend)"}, upstream=prev_c, source="simulated", verification="unreviewed", hole=n)
+        A(id=f"PWR-{n}", kind="power_120v", label=f"120 V supply → SAT-{n}", geom={"type": "Line", "xy": [(prev[0] + 3, prev[1] + 3), (sat_xys[n][0] + 3, sat_xys[n][1] + 3)]},
+          props={"spec": "120 V black/white twisted w/ green ground (legend)"}, upstream=f"PWR-{n-1}" if n > 1 else None,
+          source="simulated", verification="unreviewed", hole=n)
+        prev, prev_c = sat_xys[n], f"COMM-{n}"
 
-    # convert xy → latlng
+    # shared rough between holes 3 and 4: strip between their fairway edges
+    l3, l4 = hole_lines[3], hole_lines[4]
+    side3 = 1 if l3.project(_cen(l4.p))[1] > 0 else -1
+    side4 = 1 if l4.project(_cen(l3.p))[1] > 0 else -1
+    a3 = [l3.at(l3.L * t, side3 * (hole_hw.get(3, 18) + 4)) for t in (0.2, 0.45, 0.7, 0.9)]
+    a4 = [l4.at(l4.L * t, side4 * (hole_hw.get(4, 18) + 4)) for t in (0.1, 0.3, 0.55, 0.8)]
+    rough = a3 + a4
+    mid = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(a3, reversed(a4))]
+    zones.append(dict({"id": "R0304", "name": "Rough between 3 & 4", "kind": "rough", "holes": [{"hole": 3, "share": 0.5}, {"hole": 4, "share": 0.5}],
+                       "area_sqft": sqft(_poly_area(rough)), "anchor": None, "gpm": 120.0, "poly": LL(rough),
+                       "geometry_source": "Between OSM hole 3 & 4 fairway edges (derived)"}, **ZONE_DEFAULTS["rough"]))
+    A(id="LAT-R0304", kind="lateral", label="Lateral R0304", geom={"type": "Line", "xy": [junctions[3]] + mid},
+      props={"material": "PVC Class 160 (legend)", "size": "2 in (simulated)"}, upstream="IV-03", zone="R0304", source="simulated", verification="unreviewed", hole=3)
+    for i, xy in enumerate(mid):
+        A(id=f"3-R{i+1}", kind="rotor", label=f"3-R{i+1}", geom={"type": "Point", "xy": xy},
+          props={"manufacturer": "Toro", "model": "674-06-72", "type": "Gear-driven rotary pop-up VIH", "nozzle": "Unknown", "arc": 360,
+                 "radius_ft": 85, "rated_gpm": 61.0, "rated_psi": 80, "controller": "SAT-3", "station": 40 + i, "status": "ok", "vih": True, "row": "rough"},
+          upstream="R0304", zone="R0304", source="simulated", verification="unreviewed", hole=3)
+    # practice green (largest OSM practice green) — satellite id > 100 on purpose (non-sequential IDs)
+    pg = max(([Q(p) for p in g] for g in osm.get("practice_greens", [])), key=_poly_area, default=None)
+    pg = pg or [(px + 40 + 16 * math.cos(a / 6 * math.pi), py - 60 + 12 * math.sin(a / 6 * math.pi)) for a in range(12)]
+    pc = _cen(pg)
+    pr = max(math.dist(pc, v) for v in pg) + 3
+    pg_heads = [(pc[0] + pr * math.cos(2 * math.pi * k5 / 5), pc[1] + pr * math.sin(2 * math.pi * k5 / 5)) for k5 in range(5)]
+    zones.append(dict({"id": "PG", "name": "Practice green", "kind": "practice", "holes": [], "area_sqft": sqft(_poly_area(pg)), "anchor": None,
+                       "gpm": 75.0, "poly": LL(pg), "geometry_source": "OpenStreetMap polygon"}, **ZONE_DEFAULTS["practice"]))
+    A(id="SAT-104", kind="controller", label="Satellite 104 (practice)", geom={"type": "Point", "xy": (pc[0] - pr - 12, pc[1])},
+      props={"manufacturer": "Toro", "model": "Network 8000 satellite"}, upstream="CTRL", source="simulated", verification="unreviewed")
+    A(id="LAT-PG", kind="lateral", label="Lateral PG", geom={"type": "Line", "xy": [(px + 25, py - 9)] + pg_heads + [pg_heads[0]]},
+      props={"material": "PVC Class 160 (legend)", "size": "1½ in (simulated)"}, upstream="FM-1", zone="PG", source="simulated", verification="unreviewed")
+    for k5, xy in enumerate(pg_heads):
+        A(id=f"104-{k5+1}", kind="rotor", label=f"104-{k5+1}", geom={"type": "Point", "xy": xy},
+          props={"manufacturer": "Toro", "model": "655-06-33", "type": "Gear-driven rotary pop-up VIH", "nozzle": "Unknown", "arc": 180,
+                 "radius_ft": 62, "rated_gpm": 17.5, "rated_psi": 70, "controller": "SAT-104", "station": k5 + 1, "status": "ok", "vih": True},
+          upstream="PG", zone="PG", source="simulated", verification="unreviewed")
+    A(id="QC-PG", kind="quick_coupler", label="Quick coupler QC-PG", geom={"type": "Point", "xy": (pc[0] + pr + 6, pc[1] - 4)},
+      props={"model": "Toro 474-00 1\" quick coupler (legend)"}, upstream="FM-1", source="simulated", verification="unreviewed")
+    # soil probes inside their zones
+    zc = {z["id"]: _cen([Q(p) for p in z["poly"]]) for z in zones}
+    for pid, zid in (("P-07", "G07"), ("P-12", "G12"), ("P-09F", "F09L"), ("P-04", "G04")):
+        A(id=pid, kind="soil_sensor", label=f"Soil probe {pid}", geom={"type": "Point", "xy": zc[zid]},
+          props={"depths_in": [2, 4, 6], "model": "Simulated multi-depth VWC probe"}, upstream=None, zone=zid, source="simulated", verification="unreviewed")
+    # irrigated area = what the heads throw onto (hull of heads + quarter-radius margin), and a zone GPM
+    # consistent with that area and the precip rate (±6 %, deterministic) so both gallon methods agree closely
+    by_zone = {}
+    for a in assets:
+        if a["kind"] == "rotor" and a.get("zone"):
+            by_zone.setdefault(a["zone"], []).append((a["geom"]["xy"], a["props"]["radius_ft"] * 0.3048))
+    for z in zones:
+        pts = by_zone.get(z["id"])
+        if z["kind"] in ("green", "tee", "practice") and pts:
+            h = _hull([p for p, _ in pts])
+            b = 0.25 * sum(r for _, r in pts) / len(pts)
+            per = sum(math.dist(h[i], h[i - 1]) for i in range(len(h))) if len(h) > 1 else 0
+            z["area_sqft"] = max(z["area_sqft"], sqft(_poly_area(h) + per * b + math.pi * b * b))
+        if z["kind"] in ("fairway", "rough"):
+            # valve-in-head stations run a few at a time: GPM is the peak draw, gallons come from area x depth
+            z["vih_sequenced"] = True
+            z["gpm_source"] = "peak draw of heads run together (simulated)"
+            continue
+        rate = z.get("precip_rate_in_hr") or ZONE_DEFAULTS[z["kind"]]["precip_rate_in_hr"]
+        jit = ((sum(map(ord, z["id"])) * 37) % 13 - 6) / 100
+        z["gpm"] = round(z["area_sqft"] * rate / 96.3 * (1 + jit), 1)
+        z["gpm_source"] = "flow-meter calibration (simulated)"
+    # terrain from USGS 3DEP samples (tools_terrain.py) where available
+    for z in zones:
+        t = terrain.get(z["id"])
+        if t:
+            z["slope_pct"] = t["slope_pct"]
+            z["slope_source"] = f"USGS 3DEP via EPQS, {t['n']} samples @ {t['spacing_m']} m (derived)"
+            z["terrain"] = t
+    # xy → latlng
     for a in assets:
         g = a["geom"]
-        if "latlng" in g:
-            a["geom"] = {"type": g["type"], "coords": g["latlng"]}
-        elif g["type"] == "Point":
-            a["geom"] = {"type": "Point", "coords": P(*g["xy"])}
-        else:
-            a["geom"] = {"type": "Line", "coords": [P(*p) for p in g["xy"]]}
-    for z in zones:
-        if z["id"] == "R0304":
-            z["poly"] = [h3["centerline"][1], h4["centerline"][0], h4["centerline"][1], h3["centerline"][0]]
-        elif z["id"] == "PG":
-            z["poly"] = ring(P, pg_xy[0], pg_xy[1], 16, 12, 12)
-        else:
-            h = holes[int(z["id"][1:3]) - 1]
-            z["poly"] = h["green_poly"] if z["kind"] == "green" else (h["tee_poly"] if z["kind"] == "tee" else h["fairway"])
+        a["geom"] = {"type": "Point", "coords": P(*g["xy"])} if g["type"] == "Point" else {"type": "Line", "coords": [P(*p) for p in g["xy"]]}
     return holes, zones, assets
 
 

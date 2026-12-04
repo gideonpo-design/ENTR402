@@ -122,12 +122,10 @@ def seed_all():
         if z["id"] == "F14R":
             z["precip_rate_in_hr"] = None
             z["rate_source"] = None
-        if z["id"] in ("F09L",):
-            z["slope_pct"], z["slope_source"] = 9.5, "USGS 3DEP 1 m DEM (simulated sample — verify)"
         put("um", "zone", z["id"], z)
     # controller run logs (night of each day) — T05 missing 13 Jul on purpose (unknown ≠ zero)
     for d in dts:
-        start = datetime.fromisoformat(d + "T22:00:00").replace(tzinfo=TZ)
+        start = datetime.fromisoformat(d + "T21:15:00").replace(tzinfo=TZ)
         slot, k, batch_max = start, 0, 0
         for z in zones:
             if z["id"] == "T05" and d == "2026-07-13":
@@ -145,8 +143,8 @@ def seed_all():
                                                       "end": (s0 + timedelta(minutes=mins)).isoformat(), "gpm": z.get("gpm"),
                                                       "source": "controller", "note": "Controller run log (simulated)"})
             k += 1
-            batch_max = max(batch_max, mins) if k % 5 != 1 else mins
-            if k % 5 == 0:
+            batch_max = max(batch_max, mins) if k % 6 != 1 else mins
+            if k % 6 == 0:
                 slot = slot + timedelta(minutes=batch_max + 2)
     # sensor readings
     def vwc(frac, wp=0.06, fc=0.24):
@@ -579,6 +577,7 @@ class H(BaseHTTPRequestHandler):
                     rec = {"at": now, "who": who, "action": b.get("action"), "notes": b.get("notes"), "status": b.get("status")}
                     if b.get("photo"):
                         fn = f"svc-{uuid.uuid4().hex[:8]}.jpg"
+                        os.makedirs(os.path.join(ROOT, "private"), exist_ok=True)
                         with open(os.path.join(ROOT, "private", fn), "wb") as f:
                             f.write(base64.b64decode(b["photo"].split(",")[-1]))
                         rec["photo"] = "/private/" + fn

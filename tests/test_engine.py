@@ -95,9 +95,11 @@ class Engine(unittest.TestCase):
         self.assertEqual(sum(agg["by_hole"].values()), 1400)
 
     def test_cycle_soak_shortened_on_slope(self):
-        flat = engine.cycle_plan(zone(slope_pct=2), 30)
-        steep = engine.cycle_plan(zone(slope_pct=10), 30)
+        flat = engine.cycle_plan(zone(slope_pct=2, precip_rate_in_hr=0.3), 60)
+        steep = engine.cycle_plan(zone(slope_pct=10, precip_rate_in_hr=0.3), 60)
         self.assertGreater(len(steep["cycles"]), len(flat["cycles"]))
+        tiny = engine.cycle_plan(zone(slope_pct=10, precip_rate_in_hr=2.0), 60)
+        self.assertGreaterEqual(min(tiny["cycles"]), 10)  # rotors never cycled below 10 min
 
 
 CFG = {"allowed_start": "21:00", "allowed_end": "06:00", "pump_gpm": 300, "max_concurrent": 6, "round_hours": 4.5, "buffer_min": 30, "tz": "America/Detroit"}
@@ -138,6 +140,53 @@ class Scheduler(unittest.TestCase):
         self.assertEqual(s["window"]["minutes"], 600)  # 21:00 EDT → 06:00 EST
         s = scheduler.schedule(date(2026, 3, 7), [], CFG, [], [])
         self.assertEqual(s["window"]["minutes"], 480)  # spring forward
+
+    def test_runoff_shortens_cycles_for_slope_and_low_spot(self):
+        flat = engine.cycle_plan(zone(slope_pct=2, precip_rate_in_hr=0.3), 60)
+        steep = engine.cycle_plan(zone(slope_pct=9.4, slope_source="USGS 3DEP", precip_rate_in_hr=0.3), 60)
+        low = engine.cycle_plan(zone(slope_pct=9.4, terrain={"low_spot": True, "tpi_ft": -4.2}, precip_rate_in_hr=0.3), 60)
+        self.assertEqual(flat["runoff_factor"], 1.0)
+        self.assertEqual(steep["runoff_factor"], 0.5)
+        self.assertLess(low["runoff_factor"], steep["runoff_factor"])
+        self.assertGreater(len(low["cycles"]), len(flat["cycles"]))
+        self.assertAlmostEqual(sum(low["cycles"]), 60, delta=0.2)  # same total water, split into more cycles
+
+    def test_sequenced_vih_zone_uses_area_volume(self):
+        g = engine.gallons(zone(kind="fairway", vih_sequenced=True, gpm=94, area_sqft=40000), 0.2, 30)
+        self.assertEqual(g["gallons"], round(0.2 * 40000 * 0.623))
+        g2 = engine.gallons(zone(gpm=60, area_sqft=10000), 0.2, 30)
+        self.assertEqual(g2["gallons"], 1800)
+        self.assertIsNotNone(g2["discrepancy_pct"])  # both methods shown when both are available
+
+
+class Seed(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import seed
+        cls.holes, cls.zones, cls.assets = seed.build_um()
+        cls.by_id = {a["id"]: a for a in cls.assets}
+
+    def test_eighteen_holes_from_osm(self):
+        self.assertEqual([h["number"] for h in self.holes], list(range(1, 19)))
+        self.assertTrue(all("OpenStreetMap" in h["placement"] for h in self.holes))
+        for h in self.holes:  # inside the U-M property
+            self.assertTrue(42.252 < h["green"][0] < 42.265 and -83.751 < h["green"][1] < -83.740)
+
+    def test_every_head_traces_to_the_flow_meter(self):
+        heads = [a for a in self.assets if a["kind"] == "rotor"]
+        self.assertGreater(len(heads), 400)
+        for hd in heads[::25]:
+            cur, seen = self.by_id.get("LAT-" + hd["zone"]), 0
+            while cur and cur["id"] != "FM-1" and seen < 40:
+                cur, seen = self.by_id.get(cur["upstream"]), seen + 1
+            self.assertIsNotNone(cur, hd["id"])
+            self.assertEqual(cur["id"], "FM-1", hd["id"])
+
+    def test_zone_ids_unique_and_scenario_zones_present(self):
+        ids = [z["id"] for z in self.zones]
+        self.assertEqual(len(ids), len(set(ids)))
+        for zid in ("G07", "F09L", "G12", "T05", "F14R", "R0304", "PG"):
+            self.assertIn(zid, ids)
 
 
 if __name__ == "__main__":

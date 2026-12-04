@@ -53,10 +53,10 @@ function initMap() {
     attribution:'Imagery © Esri, Maxar, Earthstar Geographics, USDA FSA, USGS, GIS User Community'});
   let errs = 0; sat.on('tileerror', () => { if (++errs === 6) { toast('Imagery unavailable — schematic mode'); $('#map').style.background = '#dfe8df'; } });
   sat.addTo(map); L_.sat = sat;
-  map.on('zoomend moveend', declutter);
+  map.on('zoomend', applyZoom); map.on('zoomend moveend', declutter);
   map.on('click', onMapClick);
 }
-const LAYERS = [['holes','Holes & greens',1],['zones','Zones (by action)',1],['heads','Heads / VIH',1],['mainline','Mainline',1],['laterals','Laterals',0],
+const LAYERS = [['holes','Holes & greens',1],['zones','Zones (by action)',1],['heads','Heads / VIH (zoom in)',1],['mainline','Mainline',1],['laterals','Laterals (zoom in)',1],
   ['control','Comm + 24 VAC wiring',0],['power','120 V supply',0],['devices','Pump, valves, controllers',1],['sensors','Soil sensors',1],['labels','Labels',1],['overlay','Supplied drawing overlay',0]];
 const vis = Object.fromEntries(LAYERS.map(l => [l[0], !!l[2]]));
 function drawMap() {
@@ -75,16 +75,29 @@ function drawMap() {
     const r = recOf(z.id); const col = COL[r?.action] || COL.none;
     if (z.poly?.length > 2) L.polygon(z.poly, {color:col, weight: sel.id===z.id?4:2, fillColor:col, fillOpacity:.28}).on('click', e => { L.DomEvent.stop(e); select('zone', z.id); }).addTo(L_.zones);
   }
-  const lineStyle = {mainline:{color:'#38a3ff',weight:4}, lateral:{color:'#9ad0ff',weight:1.5}, comm_cable:{color:'#ff9b30',weight:2,dashArray:'6 4'},
-    control_wire:{color:'#ffe14d',weight:1.5,dashArray:'2 4'}, power_120v:{color:'#ff4d4d',weight:2,dashArray:'8 4'}};
+  const lineStyle = {comm_cable:{color:'#ff9b30',weight:2,dashArray:'6 4'}, control_wire:{color:'#ffe14d',weight:1.5,dashArray:'2 4'}, power_120v:{color:'#ff4d4d',weight:2,dashArray:'8 4'}};
   const grp = {mainline:'mainline', lateral:'laterals', comm_cable:'control', control_wire:'control', power_120v:'power'};
+  const pick = a => e => { L.DomEvent.stop(e); select('asset', a.id); };
   for (const a of B.assets) {
-    if (a.geom.type === 'Line') { if (a.geom.coords.length > 1) L.polyline(a.geom.coords, lineStyle[a.kind]||{color:'#fff'}).on('click', e => { L.DomEvent.stop(e); select('asset', a.id); }).addTo(L_[grp[a.kind]||'mainline']); continue; }
+    if (a.geom.type === 'Line') {
+      if (a.geom.coords.length < 2) continue;
+      if (a.kind === 'mainline') { // casing + core, width by pipe diameter, flow arrows
+        const w = {8:6, 6:4.5, 4:3.5}[a.props.diameter_in] || 4;
+        L.polyline(a.geom.coords, {color:'#06223d', weight:w+4, opacity:.85, lineCap:'round', lineJoin:'round'}).on('click', pick(a)).addTo(L_.mainline);
+        L.polyline(a.geom.coords, {color:'#3fb0ff', weight:w, opacity:1, lineCap:'round', lineJoin:'round'}).on('click', pick(a)).addTo(L_.mainline);
+        flowArrows(a.geom.coords).forEach(m => m.addTo(L_.mainline));
+        continue;
+      }
+      if (a.kind === 'lateral') { const col = COL[recOf(a.zone)?.action] || '#9ad0ff';
+        L.polyline(a.geom.coords, {color:'#06223d', weight:4, opacity:.55}).addTo(L_.laterals);
+        L.polyline(a.geom.coords, {color:col, weight:2, opacity:.95}).on('click', pick(a)).addTo(L_.laterals); continue; }
+      L.polyline(a.geom.coords, lineStyle[a.kind]||{color:'#fff'}).on('click', pick(a)).addTo(L_[grp[a.kind]||'mainline']); continue;
+    }
     const isHead = a.kind === 'rotor' || a.kind === 'spray';
     const r = a.zone ? recOf(a.zone) : null;
-    const col = isHead ? (a.props.status && a.props.status !== 'ok' ? '#c23b2b' : (COL[r?.action] || '#ddd')) : a.kind === 'soil_sensor' ? '#b388ff' : '#fff';
-    const m = L.circleMarker(a.geom.coords, {radius: isHead ? 4 : 6, color: isHead ? '#fff' : '#0f2a1e', weight: isHead?1:2, fillColor: isHead ? col : (a.kind==='soil_sensor'?'#b388ff':'#ffd54d'), fillOpacity:1})
-      .on('click', e => { L.DomEvent.stop(e); select('asset', a.id); });
+    const col = isHead ? (a.props.status && a.props.status !== 'ok' ? '#c23b2b' : (COL[r?.action] || '#ddd')) : a.kind === 'soil_sensor' ? '#b388ff' : '#ffd54d';
+    const m = L.circleMarker(a.geom.coords, {radius: isHead ? 4 : 6.5, color: isHead ? '#ffffff' : '#0f2a1e', weight: isHead?1.5:2, fillColor: col, fillOpacity:1}).on('click', pick(a));
+    m._fwHead = isHead;
     m.bindTooltip(a.label, {permanent:true, direction:'right', offset:[5,0], className:'lbl'+(isHead?'':' z')});
     m.addTo(L_[isHead ? 'heads' : a.kind === 'soil_sensor' ? 'sensors' : 'devices']);
   }
@@ -95,18 +108,37 @@ function drawMap() {
     pts.length ? map.fitBounds(pts, {padding:[30,30]}) : map.setView([c.lat, c.lng], 16);
     map._fitted = COURSE;
   }
-  $('#layers').innerHTML = '<b>Layers</b>' + LAYERS.map(([k,n]) => `<label><input type="checkbox" data-l="${k}" ${vis[k]?'checked':''}>${n}</label>`).join('')
-    + `<label style="margin-top:4px"><input type="checkbox" id="satChk" checked>Esri aerial basemap</label>`;
+  $('#layers').innerHTML = '<details><summary><b>Layers</b></summary>' + LAYERS.map(([k,n]) => `<label><input type="checkbox" data-l="${k}" ${vis[k]?'checked':''}>${n}</label>`).join('')
+    + `<label style="margin-top:4px"><input type="checkbox" id="satChk" checked>Esri aerial basemap</label></details>`;
   $('#layers').onchange = e => { const k = e.target.dataset.l; if (e.target.id === 'satChk') return e.target.checked ? L_.sat.addTo(map) : map.removeLayer(L_.sat);
     vis[k] = e.target.checked; vis[k] ? L_[k].addTo(map) : map.removeLayer(L_[k]); declutter(); };
-  $('#legend').innerHTML = `<b>Legend</b>
-    <div><i class="pt" style="background:${COL.Water}"></i>Water tonight</div><div><i class="pt" style="background:${COL.Hold}"></i>Hold</div>
-    <div><i class="pt" style="background:${COL.Check}"></i>Check (missing data)</div><div><i class="pt" style="background:#ffd54d"></i>Pump / valve / controller</div>
-    <div><i class="pt" style="background:#b388ff"></i>Soil sensor</div><div><i style="border-color:#38a3ff"></i>Mainline</div><div><i style="border-color:#9ad0ff"></i>Lateral</div>
-    <div><i style="border-color:#ff9b30;border-top-style:dashed"></i>Comm cable</div><div><i style="border-color:#ffe14d;border-top-style:dotted"></i>24 VAC</div>
-    <div><i style="border-color:#ff4d4d;border-top-style:dashed"></i>120 V</div>
-    <div class="prov" style="display:block;margin-top:4px"><b>Simulated network</b> — head/pipe placement pending trace from supplied drawings. Holes approximate.</div>`;
-  setTimeout(declutter, 50);
+  $('#legend').innerHTML = `<details ${innerWidth>1100?'open':''}><summary><b>Legend</b></summary>
+    <div class="lg-h">Zone status tonight</div>
+    <div><i class="pt" style="background:${COL.Water}"></i>Water</div><div><i class="pt" style="background:${COL.Hold}"></i>Hold</div><div><i class="pt" style="background:${COL.Check}"></i>Check (missing data)</div>
+    <div class="lg-h">Pipe</div>
+    <div><i class="ln" style="height:6px;background:#3fb0ff;box-shadow:0 0 0 2px #06223d"></i>Mainline 8″</div><div><i class="ln" style="height:3px;background:#3fb0ff;box-shadow:0 0 0 2px #06223d"></i>Mainline 4″ <span class="note">› = flow</span></div>
+    <div><i class="ln" style="height:2px;background:${COL.Water}"></i>Lateral (zone colour)</div>
+    <div class="lg-h">Control</div>
+    <div><i style="border-color:#ff9b30;border-top-style:dashed"></i>Comm cable</div><div><i style="border-color:#ffe14d;border-top-style:dotted"></i>24 VAC</div><div><i style="border-color:#ff4d4d;border-top-style:dashed"></i>120 V</div>
+    <div class="lg-h">Devices</div>
+    <div><i class="pt" style="background:#ffd54d"></i>Pump / valve / controller</div><div><i class="pt" style="background:#b388ff"></i>Soil sensor</div>
+    <div class="prov" style="display:block;margin-top:6px"><b>Holes & turf: OpenStreetMap</b> (ODbL). <b>Pipes, heads, wiring: simulated</b> until traced from the supplied drawings.</div></details>`;
+  applyZoom(); setTimeout(declutter, 50);
+}
+const DETAIL_Z = 17;
+function applyZoom() { // heads & laterals only at working zooms; head size grows with zoom
+  if (!map || !B) return; const z = map.getZoom(), deep = z >= DETAIL_Z;
+  for (const k of ['heads','laterals']) { const on = vis[k] && deep; if (on && !map.hasLayer(L_[k])) L_[k].addTo(map); if (!on && map.hasLayer(L_[k])) map.removeLayer(L_[k]); }
+  L_.heads.eachLayer(m => m.setRadius(z >= 19.5 ? 7 : z >= 18.5 ? 6 : 4.5));
+  const hint = $('#zhint'); if (hint) hint.hidden = deep || !(vis.heads || vis.laterals);
+}
+function flowArrows(coords) { // one chevron per pipe leg longer than 60 m, pointing downstream
+  const out = [];
+  for (let i = 0; i < coords.length - 1; i++) { const a = L.latLng(coords[i]), b = L.latLng(coords[i+1]); if (map.distance(a, b) < 60) continue;
+    const mid = L.latLng((a.lat+b.lat)/2, (a.lng+b.lng)/2);
+    const ang = Math.atan2(-(b.lat-a.lat), (b.lng-a.lng)*Math.cos(a.lat*Math.PI/180)) * 180 / Math.PI;
+    out.push(L.marker(mid, {interactive:false, keyboard:false, icon:L.divIcon({className:'flow', html:`<i style="transform:rotate(${ang}deg)">&#x203A;</i>`, iconSize:[14,14], iconAnchor:[7,7]})})); }
+  return out;
 }
 function declutter() {
   if (!map || !vis.labels) return;
@@ -151,9 +183,9 @@ function renderSide() {
 
 /* ---------------- selection + drawer ---------------- */
 function select(type, id, keepView) {
-  sel = {type, id}; $('#v-map').classList.remove('nodrawer');
+  sel = {type, id}; $('#v-map').classList.remove('nodrawer'); map.invalidateSize();
   if (traceLayer) { map.removeLayer(traceLayer); traceLayer = null; }
-  if (type === 'hole') { holeSel = id; const h = B.holes.find(h => h.number === id); if (!keepView) map.fitBounds([h.tee, h.green], {padding:[60,60], maxZoom:19}); drawerHole(h); }
+  if (type === 'hole') { holeSel = id; const h = B.holes.find(h => h.number === id); if (!keepView) map.fitBounds([h.green, ...h.green_poly, ...(h.tee_polys||[h.tee_poly]).flat(), ...h.centerline], {padding:[40,40], maxZoom:19}); drawerHole(h); }
   if (type === 'zone') { const z = B.zones.find(z => z.id === id); if (!keepView && z.poly?.length) map.fitBounds(z.poly, {padding:[80,80], maxZoom:19.5}); drawerZone(z); }
   if (type === 'asset') { const a = assetById(id); if (!a) return; if (!keepView) a.geom.type==='Point' ? map.setView(a.geom.coords, Math.max(map.getZoom(), 19.5)) : map.fitBounds(a.geom.coords, {padding:[60,60]}); drawerAsset(a); }
   renderSide(); setTimeout(() => map.invalidateSize(), 10);
@@ -177,7 +209,7 @@ function recCard(r) {
    ${r.action==='Water' || r.gross_in!=null ? `<table class="kv">
      <tr><td>Net root-zone target</td><td>${num(r.net_in,2)} in</td></tr><tr><td>Gross applied (÷ ${B.zones.find(z=>z.id===r.zone_id).efficiency} efficiency)</td><td><b>${num(r.gross_in,2)} in</b>${r.capped?' (capped)':''}</td></tr>
      <tr><td>Runtime = 60 × gross ÷ ${num(B.zones.find(z=>z.id===r.zone_id).precip_rate_in_hr,2)} in/hr</td><td><b>${r.runtime_min!=null?num(r.runtime_min,1)+' min':'Missing — needs application rate'}</b></td></tr>
-     <tr><td>Cycle / soak</td><td>${r.cycles?r.cycles.length+' × '+r.cycles[0]+' min, '+r.soak_min+' min soak':'—'} ${r.runoff_factor&&r.runoff_factor<1?`<div class="note">shortened for slope/runoff ×${r.runoff_factor}</div>`:''}</td></tr>
+     <tr><td>Cycle / soak</td><td>${r.cycles?r.cycles.length+' × '+r.cycles[0]+' min, '+r.soak_min+' min soak':'—'} ${r.runoff_factor&&r.runoff_factor<1?`<div class="note">cycle depth ×${r.runoff_factor} for runoff risk: ${(r.runoff_notes||[]).map(esc).join('; ')}</div>`:''}</td></tr>
      <tr><td>Estimated gallons</td><td><b>${num(r.gallons)}</b><div class="note">${esc(r.method||'')}${r.alt_gallons!=null?` · area method ${num(r.alt_gallons)} (${r.discrepancy_pct>0?'+':''}${r.discrepancy_pct}%)`:''}</div></td></tr>
      <tr><td>Proposed window</td><td>${pl ? pl.cycles.map(c=>fmtT(c.start)+'–'+fmtT(c.end)).join(', ') : un ? `<span class="badge Unscheduled">Unscheduled</span><div class="note">${esc(un.constraint)}</div>` : '—'}</td></tr>
      <tr><td>Rate source</td><td>${esc(r.rate_source||'Unknown')}</td></tr></table>` : ''}
@@ -193,7 +225,7 @@ function drawerHole(h) {
   $('#drawer').onclick = e => { const z = e.target.closest('[data-z]'); if (z) select('zone', z.dataset.z); };
 }
 function drawerZone(z) {
-  const r = recOf(z.id); const heads = B.assets.filter(a => a.zone === z.id);
+  const r = recOf(z.id); const heads = B.assets.filter(a => a.zone === z.id && (a.kind==='rotor'||a.kind==='spray'));
   $('#drawer').innerHTML = closeBtn + `<div class="sec"><h2>${esc(z.name)}</h2><div class="sub">${z.id} · ${z.kind} · ${esc(z.turf)} · ${heads.length} heads · ${num(z.area_sqft)} sq ft
     ${z.holes.length>1?'<br><b>Shared zone</b>: '+z.holes.map(h=>'hole '+h.hole+' ('+h.share*100+'%)').join(', '):''}</div>
    ${recCard(r)}
@@ -201,7 +233,7 @@ function drawerZone(z) {
    <div id="ztab"></div></div>
    <div class="sec"><h3>Heads</h3>${heads.map(a=>`<span class="chip" style="cursor:pointer" data-a="${a.id}">${a.id}</span>`).join('')||'<span class="note">None mapped</span>'}</div>`;
   const tabs = {
-    bal: () => `<table><tr><th>Day</th><th>ETc</th><th>Rain (src)</th><th>Net irr.</th><th>Stored</th></tr>${(r.trail||[]).map(t=>`<tr><td>${t.date.slice(5)}</td><td>${t.et_c??'?'}</td><td>${t.rain??'Unknown'} ${t.rain_src?`<span class="note">${t.rain_src}</span>`:''}</td><td>${t.net_irr??'<b style="color:var(--check)">Unknown</b>'}</td><td>${Math.round(t.frac*100)}%</td></tr>`).join('')}</table>
+    bal: () => balanceChart(z, r) + `<details class="ctable"><summary>Daily table</summary><table><tr><th>Day</th><th>ETc</th><th>Rain (src)</th><th>Net irr.</th><th>Stored</th></tr>${(r.trail||[]).map(t=>`<tr><td>${t.date.slice(5)}</td><td>${t.et_c??'?'}</td><td>${t.rain??'Unknown'} ${t.rain_src?`<span class="note">${t.rain_src}</span>`:''}</td><td>${t.net_irr??'<b style="color:var(--check)">Unknown</b>'}</td><td>${Math.round(t.frac*100)}%</td></tr>`).join('')}</table></details>
       <div class="note">Anchor: ${esc(z.anchor?.source||'none')} (${z.anchor?Math.round(z.anchor.frac*100)+'%':''}). Forecast (timing only, never credited): ${r.forecast?`${r.forecast.rain_in} in @ ${Math.round(r.forecast.prob*100)}%`:'none'}.</div>`,
     ovr: () => `<form class="f" id="ovf"><label>Gross depth (in)</label><input name="gross_in" type="number" step="0.01" placeholder="${r.gross_in??''}"><label>or Runtime (min)</label><input name="runtime_min" type="number" step="0.5" placeholder="${r.runtime_min??''}">
       <label>Why (required)</label><input name="why" required placeholder="e.g. wilt seen on back-left; hand-watered at 2pm"><label>Who</label><input name="who" value="superintendent"><p><button class="pri">Save override & recalculate</button></p></form>`,
@@ -216,6 +248,41 @@ function drawerZone(z) {
   const show = t => { $('#ztab').innerHTML = tabs[t](); $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.t===t)); bindZoneForms(z, r); };
   $('#drawer').onclick = e => { const t = e.target.closest('[data-t]'); if (t) show(t.dataset.t); const a = e.target.closest('[data-a]'); if (a) select('asset', a.dataset.a); };
   show('bal');
+}
+
+const dayMs = d => new Date(d + 'T12:00:00').getTime();
+const fmtDay = ms => new Date(ms).toLocaleDateString('en-US', {month:'short', day:'numeric'});
+function balanceChart(z, r) {
+  if (r.frac == null) return '<p class="note">Stored water Unknown — no chart.</p>';
+  const tr = r.trail || [], pts = [], rng = [];
+  if (z.anchor) { pts.push([dayMs(z.anchor.date), z.anchor.frac * 100]); rng.push([dayMs(z.anchor.date), z.anchor.frac*100, z.anchor.frac*100]); }
+  for (const t of tr) { pts.push([dayMs(t.date), t.frac * 100]); rng.push([dayMs(t.date), (t.lo ?? t.frac) * 100, (t.hi ?? t.frac) * 100]); }
+  const now = dayMs(B.date); pts.push([now, r.frac * 100]); rng.push([now, (r.lo ?? r.frac) * 100, (r.hi ?? r.frac) * 100]);
+  const series = [{name:'Stored water', color:'#1f6fd6', pts, dots:true}];
+  if (r.action === 'Water' && r.gross_in) { const after = Math.min(100, (r.frac + r.gross_in * z.efficiency / r.taw_in) * 100);
+    series.push({name:'After tonight (projected)', color:'#1f6fd6', dash:'4 4', pts:[[now, r.frac*100], [now + 864e5, after]], dots:true}); }
+  const refs = [{y: r.trigger*100, label:`trigger ${Math.round(r.trigger*100)}%`}, {y: r.refill*100, label:`refill ${Math.round(r.refill*100)}%`}];
+  if (z.critical) refs.push({y: z.critical*100, label:`critical ${Math.round(z.critical*100)}%`});
+  const wide = rng.some(p => p[2] - p[1] > 1);
+  return lineChart({title:`${z.name} — stored water, % of ${r.taw_in} in available`, series, refs, range: wide ? {pts: rng, color:'#c27a06', label:'possible range from missing data'} : null,
+    ymin:0, ymax:100, yticks:[0,25,50,75,100], yfmt: v => Math.round(v) + '%', xfmt: fmtDay, xticks: [...new Set(series.flatMap(s=>s.pts.map(p=>p[0])))], w:420, h:190, mr:70,
+    tipExtra: x => { const t = tr.find(t => dayMs(t.date) === x); return t ? `<div class="note">ETc −${t.et_c ?? '?'}″ · rain +${t.rain ?? '?'}″ · irrigation +${t.net_irr ?? 'Unknown'}″</div>` : (x === now ? `<div class="note">${esc(r.sources?.[0]||'')}</div>` : ''); } })
+    + (wide ? '<div class="note"><span class="swatch" style="background:#c27a0640"></span> shaded = range the missing inputs allow</div>' : '') + budgetBars(tr);
+}
+function budgetBars(tr) { // daily water in (+) vs out (−), inches — one axis
+  if (!tr.length) return '';
+  const W = 420, H = 120, m = {l:44, r:10, t:10, b:22}, mx = Math.max(0.1, ...tr.map(t => Math.max(t.et_c||0, (t.rain||0) + (t.net_irr||0)))) * 1.15;
+  const Y = v => m.t + (mx - v) / (2*mx) * (H - m.t - m.b), bw = Math.min(36, (W - m.l - m.r) / tr.length / 2.2);
+  let g = [mx, mx/2, 0, -mx/2, -mx].map(v => `<line x1="${m.l}" x2="${W-m.r}" y1="${Y(v)}" y2="${Y(v)}" class="${v===0?'ca':'cg'}"/><text x="${m.l-6}" y="${Y(v)+4}" text-anchor="end" class="ct">${v>0?'+':''}${v.toFixed(2)}</text>`).join('');
+  tr.forEach((t, i) => { const cx = m.l + (i + .5) * (W - m.l - m.r) / tr.length;
+    const r_ = t.rain || 0, ir = t.net_irr; let y = Y(0);
+    const seg = (v, col, lbl) => { if (!v) return ''; const h = Y(0) - Y(v); y -= h; return `<rect x="${cx-bw-1}" y="${y+1}" width="${bw}" height="${Math.max(0,h-2)}" rx="3" fill="${col}"><title>${lbl} +${v}″</title></rect>`; };
+    g += seg(r_, '#7b61c9', 'Rain (' + (t.rain_src||'') + ')') + (ir == null ? `<rect x="${cx-bw-1}" y="${Y(0)-18}" width="${bw}" height="18" fill="url(#hatch)" stroke="#c27a06"><title>Irrigation unknown — not assumed zero</title></rect><text x="${cx-bw/2-1}" y="${Y(0)-22}" text-anchor="middle" class="cl">?</text>` : seg(ir, '#1f6fd6', 'Net irrigation'));
+    if (t.et_c != null) g += `<rect x="${cx+1}" y="${Y(0)+1}" width="${bw}" height="${Math.max(0, Y(-t.et_c)-Y(0)-1)}" rx="3" fill="#c0563a"><title>Turf ET −${t.et_c}″</title></rect>`;
+    g += `<text x="${cx}" y="${H-6}" text-anchor="middle" class="ct">${fmtDay(dayMs(t.date))}</text>`; });
+  return `<figure class="chart"><figcaption>Daily water budget, inches (in above the line, out below)</figcaption>
+    <div class="clg"><span><i class="sq" style="background:#7b61c9"></i>Observed rain</span><span><i class="sq" style="background:#1f6fd6"></i>Net irrigation</span><span><i class="sq" style="background:#c0563a"></i>Turf ET (ET₀ × Kc)</span><span><i class="hb"></i>Unknown</span></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="daily water budget">${g}</svg></figure>`;
 }
 const prevDay = d => { const x = new Date(d+'T12:00:00'); x.setDate(x.getDate()-1); return x.toISOString().slice(0,10); };
 function bindZoneForms(z, r) {
@@ -347,7 +414,7 @@ function overlayDrawer() {
    <div class="${o.gcps.length>=3?'card':'warn'}"><b>Status:</b> ${esc(o.status)}${rms!=null?`<br>Registration RMS ${rms.toFixed(1)} m over ${ctl.length} control points`:''}
    ${chk.map(p=>`<br>Check point #${o.gcps.indexOf(p)+1}: independent error ${resid(o.affine,p).toFixed(1)} m`).join('')}</div>
    <p class="note">Click a recognisable feature on the drawing below, then the same feature on the aerial. Use ≥3 well-spread, non-collinear control points (affine in Web Mercator metres); tick “check” to hold a point out as an independent check.</p>
-   <div class="imgview" id="imgv"><img src="${d.src}" id="ovImg">${o.gcps.map((p,i)=>`<div class="gcp" style="left:${p.u/d.w*100}%;top:${p.v/d.h*100}%">${i+1}</div>`).join('')}</div>
+   <div class="imgview" id="imgv"><img src="${d.src}" id="ovImg" onerror="this.parentNode.innerHTML='<div class=warn>Drawing file not found. Copy the supplied scans into <code>private/</code> on this machine (they are kept out of version control): <code>um-irrigation-asbuilt-1992.jpg</code>, <code>um-irrigation-clute-1995.jpg</code>.</div>'">${o.gcps.map((p,i)=>`<div class="gcp" style="left:${p.u/d.w*100}%;top:${p.v/d.h*100}%">${i+1}</div>`).join('')}</div>
    <div class="row" style="margin-top:8px"><button class="sm ${gcpMode?'on':''}" id="gcpGo">${gcpMode==='map'?'Now click the aerial…':gcpMode==='img'?'Click the drawing…':'Add control point'}</button><button class="sm" id="gcpClr">Clear points</button><button class="sm pri" id="ovSave">Save alignment</button></div>
    <table style="margin-top:8px"><tr><th>#</th><th>Drawing px</th><th>Lat, lng</th><th>Resid.</th><th>Check</th></tr>${o.gcps.map((p,i)=>`<tr><td>${i+1}</td><td>${Math.round(p.u)}, ${Math.round(p.v)}</td><td>${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}</td><td>${o.gcps.length>=3?resid(o.affine,p).toFixed(1)+' m':''}</td><td><input type="checkbox" data-ck="${i}" ${p.check?'checked':''}></td></tr>`).join('')}</table>
    <h3 style="margin-top:12px">Reconciliation (sheet-by-sheet)</h3><table><tr><th>Sheet</th><th>Mapped</th><th>Ambiguous</th><th>Unreviewed</th></tr>
@@ -374,6 +441,64 @@ function refit(o, d) {
   drawMap(); overlayDrawer();
 }
 
+/* ---------------- charts (SVG, one y-axis each, hover crosshair + tooltip) ---------------- */
+const CHARTS = {};
+let chartSeq = 0;
+function niceTicks(min, max, n = 4) {
+  const span = max - min || 1, step0 = span / n, mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => span / s <= n) || step0;
+  const out = []; for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(+v.toFixed(6)); return out;
+}
+function lineChart(o) {
+  const id = 'ch' + (++chartSeq), W = o.w || 560, H = o.h || 200, m = {l: 44, r: o.mr ?? 16, t: 12, b: 26};
+  const xs = o.series.flatMap(s => s.pts.map(p => p[0])), ys = o.series.flatMap(s => s.pts.map(p => p[1])).filter(v => v != null);
+  const x0 = o.xmin ?? Math.min(...xs), x1 = o.xmax ?? Math.max(...xs);
+  const y0 = o.ymin ?? Math.min(0, ...ys, ...(o.refs||[]).map(r => r.y)), y1 = o.ymax ?? Math.max(...ys, ...(o.refs||[]).map(r => r.y)) * 1.08;
+  const X = v => m.l + (v - x0) / ((x1 - x0) || 1) * (W - m.l - m.r), Y = v => H - m.b - (v - y0) / ((y1 - y0) || 1) * (H - m.t - m.b);
+  const yt = o.yticks || niceTicks(y0, y1), xt = o.xticks || niceTicks(x0, x1, 5);
+  let g = '';
+  for (const b of o.bands || []) g += `<rect x="${X(Math.max(b.x0,x0))}" y="${m.t}" width="${Math.max(0, X(Math.min(b.x1,x1)) - X(Math.max(b.x0,x0)))}" height="${H-m.t-m.b}" fill="${b.fill||'url(#hatch)'}"><title>${esc(b.label||'')}</title></rect>`
+    + (b.label && b.show ? `<text x="${X(Math.max(b.x0,x0))+4}" y="${m.t+11}" class="cl">${esc(b.label)}</text>` : '');
+  for (const v of yt) g += `<line x1="${m.l}" x2="${W-m.r}" y1="${Y(v)}" y2="${Y(v)}" class="cg"/><text x="${m.l-6}" y="${Y(v)+4}" text-anchor="end" class="ct">${o.yfmt ? o.yfmt(v) : v}</text>`;
+  for (const v of xt) g += `<text x="${X(v)}" y="${H-8}" text-anchor="middle" class="ct">${o.xfmt ? o.xfmt(v) : v}</text>`;
+  g += `<line x1="${m.l}" x2="${W-m.r}" y1="${Y(y0)}" y2="${Y(y0)}" class="ca"/>`;
+  for (const r of o.refs || []) g += `<line x1="${m.l}" x2="${W-m.r}" y1="${Y(r.y)}" y2="${Y(r.y)}" class="cr" ${r.dash===false?'':'stroke-dasharray="5 4"'}/><text x="${W-m.r-4}" y="${Y(r.y)-4}" text-anchor="end" class="cl">${esc(r.label)}</text>`;
+  if (o.range && o.range.pts.length > 1) { const rp = o.range.pts; g += `<path d="M${rp.map(p=>`${X(p[0])},${Y(p[2])}`).join('L')}L${rp.slice().reverse().map(p=>`${X(p[0])},${Y(p[1])}`).join('L')}Z" fill="${o.range.color}" opacity=".16"><title>${esc(o.range.label||'range')}</title></path>`; }
+  if (o.yband) g += `<line x1="${X(o.yband.x)}" x2="${X(o.yband.x)}" y1="${Y(o.yband.lo)}" y2="${Y(o.yband.hi)}" stroke="${o.yband.color}" stroke-width="8" stroke-linecap="round" opacity=".25"><title>uncertainty</title></line>`;
+  for (const s of o.series) {
+    const pts = s.pts.filter(p => p[1] != null); if (!pts.length) continue;
+    let d = ''; pts.forEach((p, i) => { d += i ? (s.step ? `H${X(p[0])}V${Y(p[1])}` : `L${X(p[0])},${Y(p[1])}`) : `M${X(p[0])},${Y(p[1])}`; });
+    if (s.area) g += `<path d="${d}V${Y(y0)}H${X(pts[0][0])}Z" fill="${s.color}" opacity=".14"/>`;
+    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" ${s.dash?`stroke-dasharray="${s.dash}"`:''} stroke-linejoin="round"/>`;
+    if (s.dots) for (const p of pts) g += `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="4" fill="${s.color}" stroke="#fff" stroke-width="2"/>`;
+    if (s.label) { const p = pts[pts.length-1]; g += `<text x="${Math.min(X(p[0])+6, W-m.r-2)}" y="${Y(p[1])-6}" class="cl" ${X(p[0])+6>W-m.r-60?'text-anchor="end"':''}>${esc(s.name)}</text>`; }
+  }
+  CHARTS[id] = {o, X, Y, m, W, H, x0, x1};
+  const legend = o.series.length > 1 ? `<div class="clg">${o.series.map(s => `<span><i style="border-top:2px ${s.dash?'dashed':'solid'} ${s.color}"></i>${esc(s.name)}</span>`).join('')}${(o.bands||[]).length&&o.bandLegend?`<span><i class="hb"></i>${esc(o.bandLegend)}</span>`:''}</div>` : (o.bandLegend ? `<div class="clg"><span><i class="hb"></i>${esc(o.bandLegend)}</span></div>` : '');
+  return `<figure class="chart">${o.title?`<figcaption>${esc(o.title)}</figcaption>`:''}${legend}
+    <div class="cwrap"><svg viewBox="0 0 ${W} ${H}" data-chart="${id}" role="img" aria-label="${esc(o.title||'chart')}"><defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#eef1ee"/><line x1="0" y1="0" x2="0" y2="6" stroke="#c9d1cb" stroke-width="2"/></pattern></defs>${g}
+    <line class="xh" y1="${m.t}" y2="${H-m.b}" x1="0" x2="0" visibility="hidden"/><rect x="${m.l}" y="${m.t}" width="${W-m.l-m.r}" height="${H-m.t-m.b}" fill="transparent" class="hit"/></svg><div class="ctip" hidden></div></div>
+    ${o.table ? `<details class="ctable"><summary>Table view</summary>${o.table}</details>` : ''}</figure>`;
+}
+document.addEventListener('mousemove', e => {
+  const svg = e.target.closest && e.target.closest('svg[data-chart]'); document.querySelectorAll('.ctip').forEach(t => { if (!svg || !svg.parentNode.contains(t)) t.hidden = true; });
+  if (!svg) return; const c = CHARTS[svg.dataset.chart]; if (!c) return;
+  const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * c.W;
+  if (px < c.m.l || px > c.W - c.m.r) return;
+  const xv = c.x0 + (px - c.m.l) / (c.W - c.m.l - c.m.r) * (c.x1 - c.x0);
+  const all = [...new Set(c.o.series.flatMap(s => s.pts.map(p => p[0])))].sort((a,b)=>a-b);
+  const near = all.reduce((b, v) => Math.abs(v - xv) < Math.abs(b - xv) ? v : b, all[0]);
+  const xh = svg.querySelector('.xh'); xh.setAttribute('visibility', 'visible'); xh.setAttribute('x1', c.X(near)); xh.setAttribute('x2', c.X(near));
+  const val = s => { if (s.step) { let v = null; for (const p of s.pts) if (p[0] <= near) v = p[1]; return v; } const p = s.pts.find(p => p[0] === near); return p ? p[1] : null; };
+  const rows = c.o.series.map(s => [s, val(s)]).filter(([, v]) => v != null);
+  const band = (c.o.bands||[]).find(b => near >= b.x0 && near < b.x1);
+  const tip = svg.parentNode.querySelector('.ctip'); tip.hidden = false;
+  tip.innerHTML = `<b>${c.o.xfmt ? c.o.xfmt(near) : near}</b>${rows.map(([s, v]) => `<div><i style="background:${s.color}"></i>${esc(s.name)} <b>${c.o.yfmt ? c.o.yfmt(v) : v}</b></div>`).join('')}${band?`<div class="note">${esc(band.label)}</div>`:''}${c.o.tipExtra?c.o.tipExtra(near):''}`;
+  const left = c.X(near) / c.W * r.width; tip.style.left = Math.min(left + 12, r.width - tip.offsetWidth - 4) + 'px';
+});
+const tbl = (head, rows) => `<table><tr>${head.map(h=>`<th>${esc(h)}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const hhmm = ms => fmtT(new Date(ms).toISOString());
+
 /* ---------------- views ---------------- */
 $('#nav').onclick = e => { const b = e.target.closest('button'); if (!b) return; view = b.dataset.v; $$('#nav button').forEach(x => x.classList.toggle('on', x===b)); renderView(); };
 function renderView() {
@@ -397,6 +522,7 @@ function renderPlan() {
    <div class="grid3" style="margin:12px 0"><div class="card"><div class="sub">Projected gallons (scheduled)</div><div class="big">${num(u.scheduled_gallons)}</div><div class="note">of ${num(u.course)} recommended · ${u.unknown_zones.length} unknown volumes</div></div>
      <div class="card"><div class="sub">Peak planned GPM / pump</div><div class="big">${p.peak_gpm} / ${p.pump_gpm}</div><div class="note">${p.peak_utilization_pct}% peak · ${p.utilization_pct}% of window capacity</div></div>
      <div class="card"><div class="sub">vs existing Program A (baseline)</div><div class="big">${u.projected_savings!=null?num(u.projected_savings):'Unknown'}</div><div class="note">Projected savings, gal · baseline ${num(u.baseline_gallons)} · logged last night ${num(u.logged_prev_night)} · metered ${num(u.metered_prev_night)}</div></div></div>
+   ${pumpChart(p)}
    <div class="gantt"><div class="hdr">${hrs.join('')}</div>
      ${p.placements.map(pl => `<div class="ln"><b>${pl.zone_id}</b><div class="tr">${bk}${pl.cycles.map(c=>`<div class="cy" style="left:${pct(c.start)}%;width:${pct(c.end)-pct(c.start)}%" title="${fmtT(c.start)}–${fmtT(c.end)}"></div>`).join('')}</div></div>`).join('')}
      ${p.unscheduled.map(x => `<div class="ln"><b style="color:var(--bad)">${x.zone_id}</b><div class="tr">${bk}<span class="badge Unscheduled" style="position:absolute;left:8px;top:2px">Unscheduled — ${esc(x.constraint)}</span></div></div>`).join('')}
@@ -412,6 +538,34 @@ function renderPlan() {
   $('#apr').onclick = async () => { await api(`/api/course/${COURSE}/approve`, {date:p.date, plan:p.placements}); toast('Plan approved for review/export — no equipment command issued'); reload('Plan approved'); };
   $('#exp').onclick = () => { const rows = [['zone','cycle','start','end','gpm']]; p.placements.forEach(pl => pl.cycles.forEach((c,i) => rows.push([pl.zone_id, i+1, c.start, c.end, pl.gpm]))); p.unscheduled.forEach(x => rows.push([x.zone_id,'UNSCHEDULED',x.constraint,'',''])); dl(`fairway-plan-${p.date}.csv`, rows.map(r=>r.map(x=>`"${String(x).replace(/"/g,'""')}"`).join(',')).join('\n')); };
   const cv = $('#cov'); if (cv) cv.onclick = async () => { await api(`/api/course/${COURSE}/coverage`, {date:p.date}); reload('Coverage confirmed'); };
+}
+function pumpChart(p) { // planned GPM through the night vs pump limit, blocked windows hatched
+  const t0 = new Date(p.window.start).getTime(), t1 = new Date(p.window.end).getTime(), step = 5 * 60000, pts = [];
+  const cyc = p.placements.flatMap(pl => pl.cycles.map(c => [new Date(c.start).getTime(), new Date(c.end).getTime(), pl.gpm || 0, pl.zone_id]));
+  for (let t = t0; t <= t1; t += step) pts.push([t, Math.round(cyc.filter(c => c[0] <= t && t < c[1]).reduce((s, c) => s + c[2], 0))]);
+  const bands = p.blackouts.map(b => ({x0: new Date(b.start).getTime(), x1: new Date(b.end).getTime(), label: b.reason}));
+  const hours = []; for (let t = t0; t <= t1; t += 3600000) hours.push(t);
+  return lineChart({title:'Planned pump load through the night (GPM)', series:[{name:'Planned flow', color:'#1f6fd6', step:true, area:true, pts}],
+    refs:[{y:p.pump_gpm, label:`pump limit ${p.pump_gpm} GPM`, dash:false}], bands, bandLegend:'Blocked (play, mowing, wind)', ymin:0, ymax: Math.max(p.pump_gpm * 1.15, ...pts.map(q=>q[1])),
+    xfmt: hhmm, xticks: hours, yfmt: v => Math.round(v), w: 1000, h: 190,
+    tipExtra: x => { const on = cyc.filter(c => c[0] <= x && x < c[1]).map(c => c[3]); return on.length ? `<div class="note">Running: ${on.join(', ')}</div>` : ''; },
+    table: tbl(['Time','Planned GPM'], pts.filter((q,i)=>i%6===0).map(q=>[hhmm(q[0]), q[1]])) });
+}
+function flowCharts() { // telemetry vs controller intent, alert windows marked
+  const tel = B.telemetry.slice().sort((a,b) => a.ts.localeCompare(b.ts)); if (!tel.length) return '';
+  const T = t => new Date(t.ts).getTime(), bands = [];
+  const add = (cond, label, fill) => { let st = null; tel.forEach((t, i) => { const on = cond(t); if (on && st == null) st = T(t); if ((!on || i === tel.length-1) && st != null) { bands.push({x0: st, x1: on ? T(t) + 3e5 : T(t), label, fill, show:true}); st = null; } }); };
+  add(t => t.expected_gpm === 0 && t.gpm > 5, 'Off-cycle flow', '#c23b2b22');
+  add(t => t.expected_gpm > 0 && Math.abs(t.gpm - t.expected_gpm) / t.expected_gpm > 0.25, 'Abnormal flow', '#c27a0626');
+  const hours = []; for (let t = Math.ceil(T(tel[0]) / 36e5) * 36e5; t <= T(tel[tel.length-1]); t += 2 * 36e5) hours.push(t);
+  const flow = lineChart({title:'FM-1 flow vs controller intent (GPM) — night 14→15 Jul', series:[
+      {name:'Measured', color:'#1f6fd6', pts: tel.map(t => [T(t), t.gpm]), label:true},
+      {name:'Expected from active zones', color:'#5b6b62', dash:'5 4', pts: tel.map(t => [T(t), t.expected_gpm])}],
+    bands, ymin:0, xfmt: hhmm, xticks: hours, yfmt: v => Math.round(v), w: 1000, h: 210, mr: 80,
+    table: tbl(['Time','Measured GPM','Expected GPM','PSI'], tel.filter((t,i)=>i%3===0).map(t=>[hhmm(T(t)), t.gpm, t.expected_gpm, t.psi])) });
+  const psi = lineChart({title:'PT-1 pressure (psi)', series:[{name:'Pressure', color:'#5b3fa0', pts: tel.map(t => [T(t), t.psi])}],
+    refs:[{y:78, label:'baseline 78 psi'}, {y:62.4, label:'alert below 62 psi'}], bands: bands.map(b => ({...b, show:false})), ymin:40, ymax:90, xfmt: hhmm, xticks: hours, w: 1000, h: 150, mr: 80 });
+  return `<div class="card" style="margin:10px 0">${flow}${psi}<div class="note">Shaded: red = flow with no zone scheduled (after the 15-min drain-down allowance); amber = measured differs from intent by more than 25%. Simulated telemetry.</div></div>`;
 }
 const dl = (name, text) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type:'text/csv'})); a.download = name; a.click(); };
 let calMode = 'week';
@@ -447,14 +601,24 @@ function renderSensors() {
      <p class="note">CSV ingestion fields: timestamp, units, device, zone, depth, calibration, quality. Handheld surveys: log from any zone drawer.</p></div>
     <div class="card"><h3>On-site station <span class="badge b-sim">simulated</span></h3><table><tr><th>Date</th><th>ET₀</th><th>Rain</th><th>T max</th><th>RH min</th><th>Wind</th><th>Solar</th></tr>${wx.map(w=>`<tr><td>${w.date}</td><td>${w.et0}″</td><td>${w.rain_in}″</td><td>${w.temp_max_f}°F</td><td>${w.rh_min}%</td><td>${w.wind_mph} mph</td><td>${w.solar_mj} MJ</td></tr>`).join('')}</table>
      <h3 style="margin-top:12px">Live conditions — Ann Arbor <span class="badge b-live">Open-Meteo</span></h3><div id="live" class="note">Loading live provider data… (not used in the demo scenario)</div></div>
-    <div class="card"><h3>Terrain & runoff</h3><table><tr><th>Zone</th><th>Slope</th><th>Source</th><th>Effect</th></tr>${B.zones.filter(z=>z.slope_pct>4).slice(0,12).map(z=>`<tr><td>${z.id}</td><td>${z.slope_pct}%</td><td>${esc(z.slope_source)}</td><td>cycle depth ×${z.slope_pct>8?0.5:0.75}</td></tr>`).join('')}</table>
-     <p class="note">Real terrain: USGS 3DEP 1 m DEM (LiDAR-derived) sampled per zone polygon → slope + flow accumulation. Not yet fetched in this build; values above are manual or labelled simulated samples. Validate thresholds with the superintendent before operational use.</p></div></div>`;
+    <div class="card"><h3>Terrain & runoff <span class="badge b-live">USGS 3DEP</span></h3>${terrainTable()}
+     <p class="note">Source: USGS 3DEP 1 m LiDAR-derived DEM (acquired 2017) via the EPQS point service. Per zone: elevations sampled on a 6–40 m grid inside the zone polygon, a least-squares plane gives mean grade and downhill aspect; <b>low spot</b> = zone ≥3 ft below its 120 m neighbourhood (collects run-on). Values are <b>derived</b>; edits in Settings are marked manual. Cycle depth: ×0.75 above 4%, ×0.5 above 8%, ×0.75 more in a low spot, ×0.85 when precip rate exceeds soil infiltration. Validate thresholds with the superintendent before operational use.</p></div></div>`;
   fetch('https://api.open-meteo.com/v1/forecast?latitude=42.26&longitude=-83.74&current=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation&daily=et0_fao_evapotranspiration,precipitation_sum&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America%2FDetroit&forecast_days=3')
     .then(r => r.json()).then(j => { $('#live').innerHTML = `Now ${j.current.temperature_2m}°F · RH ${j.current.relative_humidity_2m}% · wind ${j.current.wind_speed_10m} mph · precip ${j.current.precipitation}″<br>ET₀ next 3 d: ${j.daily.et0_fao_evapotranspiration.join(', ')}″ · rain fcst ${j.daily.precipitation_sum.join(', ')}″ <span class="note">(${j.current.time})</span>`; })
     .catch(() => { $('#live').textContent = 'Live provider unreachable — offline. Demo scenario unaffected.'; });
 }
+function terrainTable() {
+  const zs = B.zones.filter(z => z.terrain).sort((a,b) => b.slope_pct - a.slope_pct);
+  const dir = d => ['N','NE','E','SE','S','SW','W','NW'][Math.round(d/45)%8];
+  if (!zs.length) return '<p class="note">No DEM samples loaded — slopes are manual entries.</p>';
+  const lows = zs.filter(z => z.terrain.low_spot);
+  return `<div class="note" style="margin-bottom:6px">${zs.length} zones sampled · ${zs.filter(z=>z.slope_pct>8).length} steeper than 8% · ${lows.length} low spots (${lows.map(z=>z.id).join(', ')})</div>
+   <div class="scroll"><table><tr><th>Zone</th><th>Grade</th><th>Faces</th><th>Elev.</th><th>Relief</th><th>vs. area</th><th>Cycle depth</th></tr>${zs.map(z => { const t = z.terrain, f = (z.slope_pct>8?0.5:z.slope_pct>4?0.75:1)*(t.low_spot?0.75:1);
+     return `<tr><td><a href="#" data-goz="${z.id}">${z.id}</a></td><td><span class="bar" style="width:${Math.min(60, z.slope_pct*4)}px"></span> ${z.slope_pct}%</td><td>${dir(t.aspect_deg)}</td><td>${t.elev_ft} ft</td><td>${t.relief_ft} ft</td><td>${t.tpi_ft>0?'+':''}${t.tpi_ft} ft${t.low_spot?' <span class="badge Check">low spot</span>':''}</td><td>${f<1?'×'+f.toFixed(2):'—'}</td></tr>`; }).join('')}</table></div>`;
+}
 function renderAlerts() {
   $('#v-alerts').innerHTML = `<h1>Alerts</h1><p class="note">Telemetry compared against controller intent (active zones) and site baseline. Schedule intent, controller acknowledgment and measured delivery are separate. All hardware signals here are <b>simulated</b>.</p>
+   ${flowCharts()}
    ${B.alerts.map(a => `<div class="card" style="margin:10px 0;border-left:5px solid ${a.severity==='high'?'#c23b2b':a.severity==='medium'?'#c27a06':'#8a968e'}">
      <div class="row"><b class="grow">${esc(a.type)}</b><span class="badge ${a.severity==='high'?'Unscheduled':a.severity==='medium'?'Check':'Hold'}">${a.severity}</span><span class="sub">${fmtD(a.time)}</span></div>
      <p>${esc(a.symptom)}</p><div><b>Inspect:</b> ${esc(a.action)}</div><div class="note">Affected: ${a.affected.map(x=>`<a href="#" data-go="${x}">${x}</a>`).join(', ')} · evidence: ${esc(a.evidence)}</div></div>`).join('')}
@@ -524,16 +688,18 @@ function renderField() {
 }
 function renderAbout() {
   $('#v-about').innerHTML = `<div style="max-width:820px"><h1>Methods & data provenance</h1>
-  <h3>What is live vs simulated</h3><ul><li><b>Live:</b> course search, local database & persistence, recommendation engine, scheduler, imports, map editing, Esri aerial basemap (attributed), Open-Meteo current conditions (Sensors tab).</li>
-  <li><b>Simulated & labelled:</b> the summer scenario (weather station, probes, controller logs, flow/pressure telemetry), head/pipe/wire placement, hole placement (approximate).</li>
+  <h3>What is live vs simulated</h3><ul><li><b>Live / real data:</b> course search, local database & persistence, recommendation engine, scheduler, imports, map editing, Esri aerial basemap (attributed), Open-Meteo current conditions (Sensors tab).</li>
+  <li><b>Real geometry:</b> hole routing 1–18, greens, tees, fairways, bunkers and practice greens from OpenStreetMap (© OpenStreetMap contributors, ODbL). Per-zone slope, aspect and low spots from the USGS 3DEP 1 m LiDAR DEM (2017) via EPQS.</li>
+  <li><b>Simulated & labelled:</b> the summer scenario (weather station, probes, controller logs, flow/pressure telemetry), head, pipe, valve and wire positions (laid out on the real routing, not traced).</li>
   <li><b>From supplied drawings:</b> equipment legend (Toro 674/654/658/655/634 VIH rotors, 474 quick couplers, Network 8000 central & satellites, 24 VAC #14/#12 wiring, 120 V supply, Paige armored comm cable, PVC 160), satellite-station naming (e.g. 12-23), practice green.</li></ul>
   <h3>Agronomic model</h3><p>Daily bounded root-zone balance: S = clamp(S − ET₀·Kc + observed rain + gross·efficiency, 0, TAW). TAW = root depth × available water. Efficiency is applied once (gross → net). Forecast rain is a timing/hold input only and never enters the balance. Each rain day is credited once (manual > station > provider). Missing irrigation is Unknown, not zero: missing inputs widen a lo/hi band, and if that band straddles the trigger the answer is <b>Check</b>. Fresh (≤12 h), calibrated, in-root-zone probes reset the modelled state; stale probes add ±12 pts uncertainty.</p>
-  <p>Decision: stored &gt; trigger → <b>Hold</b> (94% vs 60% holds even with positive ET). Below trigger: Hold for rain if forecast ≥ deficit at ≥60% probability unless below the critical floor; else <b>Water</b> to the refill target, capped at max daily depth. Runtime = 60 × gross ÷ calibrated in/hr (Check if missing). Cycle depth shortens on slope &gt;4% / &gt;8% and observed ponding.</p>
+  <p>Decision: stored &gt; trigger → <b>Hold</b> (94% vs 60% holds even with positive ET). Below trigger: Hold for rain if forecast ≥ deficit at ≥60% probability unless below the critical floor; else <b>Water</b> to the refill target, capped at max daily depth. Runtime = 60 × gross ÷ calibrated in/hr (Check if missing). Cycle depth shortens on slope &gt;4% (×0.75) / &gt;8% (×0.5), in DEM low spots (×0.75), when precipitation rate exceeds soil infiltration (×0.85) and with observed ponding; rotors never cycle under 10 min. Soak = time for one cycle's water to infiltrate ×1.5, between 15 min and the zone's configured soak.</p>
   <h3>Scheduling</h3><p>Allowed window (21:00–06:00 America/Detroit, computed in UTC minutes so midnight and DST are exact) minus play (first tee − buffer → last tee + 4.5 h + buffer; shotguns included), manual blackouts, wind and freeze hours. Cycles are packed greens → tees → fairways → rough under pump GPM and concurrency limits. If no window fits: Unscheduled + binding constraint.</p>
-  <h3>Gallons</h3><p>Calibrated zone GPM × minutes, else gross in × sq ft × 0.623; both shown when available. Shared zones are split by area share so hole totals sum to the course total. Projected, logged and metered volumes are kept distinct.</p>
-  <h3>Limits</h3><p>Advisory only — no equipment commands. Thresholds need validation with the superintendent. Hole placements need an authoritative course reference; network positions need tracing from original drawings and field GPS.</p></div>`;
+  <h3>Gallons</h3><p>Calibrated zone GPM × minutes, else gross in × sq ft × 0.623; both shown when available, with the discrepancy. Valve-in-head fairway and rough zones run heads in rotation, so their GPM is the peak pump draw only and their volume is area × depth. Irrigated area = the heads' coverage (head hull plus a quarter of throw radius), not just the turf polygon. Shared zones are split by area share so hole totals sum to the course total. Projected, logged and metered volumes are kept distinct.</p>
+  <h3>Limits</h3><p>Advisory only — no equipment commands. Thresholds need validation with the superintendent. OSM routing should be checked against the course scorecard; network positions need tracing from the original drawings and field GPS. The DEM is sampled, not a full raster: flow accumulation is approximated by the low-spot index.</p></div>`;
 }
 
+document.addEventListener('click', e => { const g = e.target.closest('[data-goz]'); if (!g) return; e.preventDefault(); view = 'map'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v==='map')); renderView(); select('zone', g.dataset.goz); });
 $('#reset').onclick = async () => { if (!confirm('Reset the demo database to the seeded scenario?')) return; await api('/api/reset', {}); DATE = null; sel = {}; toast('Demo reset'); if (COURSE) reload(); };
 $('#v-map').classList.add('nodrawer');
 initMap();

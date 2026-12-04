@@ -21,6 +21,7 @@ PROBE_FRESH_H = 12
 PROBE_STALE_BAND = 0.12   # +/- fraction uncertainty when the zone's probe is stale
 FORECAST_PROB_MIN = 0.6
 GAL_PER_IN_SQFT = 0.623
+MIN_CYCLE_MIN = 10.0
 
 
 def clamp(v, lo, hi):
@@ -106,7 +107,7 @@ def run_balance(zone, anchor, days):
         trail.append({"date": d["date"], "et_c": round(et, 3) if et is not None else None,
                       "rain": d["rain_in"], "rain_src": d["rain_src"],
                       "net_irr": round(i, 3) if d["irr_gross_in"] is not None else None,
-                      "frac": round(S / T, 3)})
+                      "frac": round(S / T, 3), "lo": round(lo / T, 3), "hi": round(hi / T, 3)})
     return {"known": not issues, "S": S, "lo": lo, "hi": hi, "taw": T, "issues": issues, "trail": trail}
 
 
@@ -133,18 +134,41 @@ def cycle_plan(zone, runtime_min):
     base = zone.get("max_cycle_depth_in", 0.15)
     slope = zone.get("slope_pct") or 0
     factor = 0.5 if slope > 8 else (0.75 if slope > 4 else 1.0)
+    notes = []
+    if factor < 1:
+        notes.append(f"slope {slope:.1f}% ({zone.get('slope_source') or 'source unknown'})")
+    terr = zone.get("terrain") or {}
+    if terr.get("low_spot"):
+        factor *= 0.75
+        notes.append(f"low spot, {terr.get('tpi_ft')} ft below surroundings: collects run-on")
+    inf = zone.get("infiltration_in_hr")
+    if inf and rate > inf:
+        factor *= 0.85
+        notes.append(f"precip {rate:.2f} in/hr exceeds infiltration {inf:.2f} in/hr")
     if zone.get("ponding_observed"):
         factor *= 0.75
-    max_cycle = max(1.0, 60 * base * factor / rate)
+        notes.append("ponding observed")
+    factor = round(factor, 3)
+    max_cycle = max(MIN_CYCLE_MIN, 60 * base * factor / rate)  # rotors need full arcs: never under 10 min
     n = max(1, math.ceil(runtime_min / max_cycle - 1e-9))
     each = round(runtime_min / n, 1)
-    return {"cycles": [each] * n, "soak_min": zone.get("soak_min", 30) if n > 1 else 0,
-            "max_cycle_min": round(max_cycle, 1), "runoff_factor": factor}
+    # soak long enough for one cycle's water to infiltrate (x1.5 margin), between 15 min and the zone's configured soak
+    cap = zone.get("soak_min", 30)
+    if inf:
+        soak = min(cap, max(15, math.ceil(1.5 * 60 * (each * rate / 60) / inf)))
+    else:
+        soak = cap
+    return {"cycles": [each] * n, "soak_min": soak if n > 1 else 0,
+            "max_cycle_min": round(max_cycle, 1), "runoff_factor": factor, "runoff_notes": notes}
 
 
 def gallons(zone, gross_in, runtime_min):
     gpm_g = zone["gpm"] * runtime_min if zone.get("gpm") and runtime_min is not None else None
     area_g = gross_in * zone["area_sqft"] * GAL_PER_IN_SQFT if zone.get("area_sqft") else None
+    if zone.get("vih_sequenced") and area_g is not None:
+        # heads run in rotation, so zone GPM is only the peak draw: volume comes from area x depth
+        return {"gallons": round(area_g), "method": "gross in x sq ft x 0.623 (VIH rotation; GPM is peak draw only)",
+                "alt_gallons": None, "discrepancy_pct": None}
     if gpm_g is not None:
         disc = round(100 * (gpm_g - area_g) / area_g, 1) if area_g else None
         return {"gallons": round(gpm_g), "method": "calibrated GPM x minutes",
@@ -165,7 +189,7 @@ def recommend(zone, anchor, days, probe, forecast, asof, override=None):
         model_frac = bal["S"] / T if bal["S"] is not None else None
         frac = lo = hi = pf
         if model_frac is not None:
-            reasons.append(f"Probe corrected model by {100*(pf-model_frac):+.0f} pts")
+            reasons.append(f"Probe corrected model by {100*(pf-model_frac):+.0f} pts" if abs(pf - model_frac) >= 0.005 else "Probe reading agrees with the modelled balance")
         missing = []
     else:
         if bal["S"] is None:
