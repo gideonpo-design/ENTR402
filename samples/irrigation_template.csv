@@ -1,0 +1,5 @@
+id,kind,lat,lng,zone,zone_kind,label,line_id,seq,manufacturer,model,arc,radius_ft,rated_gpm,rated_psi,diameter_in,station,controller,upstream,notes
+7-G1,rotor,42.2601234,-83.7412345,G07,green,,,,Toro,Infinity 35-6,180,65,19,80,,1,SAT-7,IV-7,
+IV-7,isolation_valve,42.2603,-83.7415,,,,,,,,,,,,4,,,,"gate valve, 6 turns to close"
+,mainline,42.2600,-83.7420,,,,ML-7,1,,,,,,,6,,,,
+,mainline,42.2610,-83.7418,,,,ML-7,2,,,,,,,6,,,,

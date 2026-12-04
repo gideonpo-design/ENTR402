@@ -13,22 +13,22 @@ SCENARIO_DATE = "2026-07-15"
 SCENARIO_NOW = "2026-07-15T06:00:00-04:00"
 
 COURSES = [
-    # id, name, city, aliases, lat, lng, flagship
+    # id, name, city, aliases, lat, lng, flagship. Centres of the other courses are the middle of their OSM holes (geo/<id>_osm.json).
     ("um", "University of Michigan Golf Course", "Ann Arbor, MI", "UM golf, U-M GC, Michigan golf, Blue course, Alister MacKenzie", 42.2584, -83.7451, True),
-    ("radrick", "Radrick Farms Golf Course", "Ann Arbor, MI", "Radrick, UM Radrick Farms, Pete Dye Ann Arbor", 42.3012, -83.6818, False),
-    ("leslie", "Leslie Park Golf Course", "Ann Arbor, MI", "Leslie Park, Ann Arbor municipal", 42.3053, -83.7276, False),
-    ("huron-hills", "Huron Hills Golf Course", "Ann Arbor, MI", "Huron Hills", 42.2797, -83.7111, False),
-    ("pebble", "Pebble Beach Golf Links", "Pebble Beach, CA", "Pebble, Pebble Beach, PBGL", 36.5681, -121.9497, False),
-    ("augusta", "Augusta National Golf Club", "Augusta, GA", "Augusta, The Masters, ANGC", 33.5030, -82.0230, False),
-    ("sawgrass", "TPC Sawgrass (Stadium)", "Ponte Vedra Beach, FL", "Sawgrass, TPC Stadium, Players", 30.1975, -81.3946, False),
-    ("oakland-hills", "Oakland Hills Country Club", "Bloomfield Hills, MI", "Oakland Hills, The Monster", 42.5357, -83.2553, False),
-    ("pinehurst", "Pinehurst No. 2", "Pinehurst, NC", "Pinehurst, No 2", 35.1905, -79.4708, False),
-    ("bethpage", "Bethpage Black", "Farmingdale, NY", "Bethpage, Black course", 40.7445, -73.4556, False),
-    ("whistling", "Whistling Straits", "Kohler, WI", "Straits course, Whistling", 43.8510, -87.7357, False),
-    ("torrey", "Torrey Pines (South)", "La Jolla, CA", "Torrey, Torrey Pines South", 32.9045, -117.2452, False),
-    ("muirfield", "Muirfield Village Golf Club", "Dublin, OH", "Muirfield Village, Memorial", 40.1385, -83.1464, False),
-    ("crystal", "Crystal Downs Country Club", "Frankfort, MI", "Crystal Downs", 44.6637, -86.2140, False),
-    ("arcadia", "Arcadia Bluffs Golf Club", "Arcadia, MI", "Arcadia Bluffs", 44.4867, -86.2311, False),
+    ("radrick", "Radrick Farms Golf Course", "Ann Arbor, MI", "Radrick, UM Radrick Farms, Pete Dye Ann Arbor", 42.28385, -83.6598, False),
+    ("leslie", "Leslie Park Golf Course", "Ann Arbor, MI", "Leslie Park, Ann Arbor municipal", 42.30744, -83.72243, False),
+    ("huron-hills", "Huron Hills Golf Course", "Ann Arbor, MI", "Huron Hills", 42.26869, -83.69573, False),
+    ("pebble", "Pebble Beach Golf Links", "Pebble Beach, CA", "Pebble, Pebble Beach, PBGL", 36.56423, -121.93932, False),
+    ("augusta", "Augusta National Golf Club", "Augusta, GA", "Augusta, The Masters, ANGC", 33.49927, -82.02375, False),
+    ("sawgrass", "TPC Sawgrass (Stadium)", "Ponte Vedra Beach, FL", "Sawgrass, TPC Stadium, Players", 30.19755, -81.39256, False),
+    ("oakland-hills", "Oakland Hills Country Club", "Bloomfield Hills, MI", "Oakland Hills, The Monster", 42.54123, -83.27068, False),
+    ("pinehurst", "Pinehurst No. 2", "Pinehurst, NC", "Pinehurst, No 2", 35.19166, -79.46053, False),
+    ("bethpage", "Bethpage Black", "Farmingdale, NY", "Bethpage, Black course", 40.74977, -73.44495, False),
+    ("whistling", "Whistling Straits", "Kohler, WI", "Straits course, Whistling", 43.85013, -87.73221, False),
+    ("torrey", "Torrey Pines (South)", "La Jolla, CA", "Torrey, Torrey Pines South", 32.89717, -117.24756, False),
+    ("muirfield", "Muirfield Village Golf Club", "Dublin, OH", "Muirfield Village, Memorial", 40.14531, -83.14173, False),
+    ("crystal", "Crystal Downs Country Club", "Frankfort, MI", "Crystal Downs", 44.70049, -86.22685, False),
+    ("arcadia", "Arcadia Bluffs Golf Club", "Arcadia, MI", "Arcadia Bluffs", 44.45662, -86.24198, False),
 ]
 
 # Toro models listed in the 1992 as-built legend (Sprinkler Services Co.)
@@ -552,3 +552,38 @@ SCENARIO_TARGETS = {
     "G12": 0.63,   # stale probe P-12 near trigger → Check
     "R0304": 0.29,
 }
+
+
+# ------------------------------------------------------------------ other courses: holes from OpenStreetMap
+def _m(a, b):
+    return math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 111320 * math.cos(math.radians(a[0])))
+
+
+def _ellipse(c, rx, ry, n=16):
+    k = 111320 * math.cos(math.radians(c[0]))
+    return [[round(c[0] + ry * math.sin(2 * math.pi * i / n) / 111320, 7), round(c[1] + rx * math.cos(2 * math.pi * i / n) / k, 7)] for i in range(n)]
+
+
+def holes_from_osm(cid):
+    """Hole records for a searchable course from geo/<cid>_osm.json (OpenStreetMap). No irrigation data: that comes from the superintendent."""
+    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "geo", f"{cid}_osm.json")
+    if not os.path.exists(f):
+        return []
+    osm = json.load(open(f))
+    out = []
+    for oh in osm["holes"]:
+        n, line = oh["number"], oh["line"]
+        tee, green = line[0], line[-1]
+        gp = next((g["poly"] for g in osm["greens"] if g["hole"] == n), None)
+        tees = [t["poly"] for t in osm["tees"] if t["hole"] == n and _m(_cen(t["poly"]), tee) < 120]
+        main = min(tees, key=lambda t: _m(_cen(t), tee)) if tees else None
+        drawn = []
+        if not gp: drawn.append("green")
+        if not main: drawn.append("tee")
+        out.append({"id": f"H{n:02d}", "number": n, "par": oh["par"], "tee": tee, "green": green, "centerline": line,
+                    "green_poly": gp or _ellipse(green, 14, 11), "tee_poly": main or _ellipse(tee, 8, 5), "tee_polys": tees or [_ellipse(tee, 8, 5)],
+                    "fairway_polys": [fw["poly"] for fw in osm["fairways"] if fw["hole"] == n],
+                    "length_yd": round(sum(_m(line[i], line[i + 1]) for i in range(len(line) - 1)) * 1.0936), "osm_id": oh.get("osm_id"),
+                    "placement": "OpenStreetMap (golf=hole, ODbL)" + (f"; {' and '.join(drawn)} not mapped in OSM, drawn as an estimate at the hole's end" if drawn else
+                                                                       " — tees, greens and fairways from OSM polygons; verify against the scorecard")})
+    return out

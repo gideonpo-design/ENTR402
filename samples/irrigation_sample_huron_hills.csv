@@ -1,0 +1,59 @@
+id,kind,lat,lng,zone,zone_kind,label,line_id,seq,manufacturer,model,arc,radius_ft,rated_gpm,rated_psi,diameter_in,station,controller,upstream,notes
+HH-CTRL,controller,42.2716168,-83.6969999,,,Central controller,,,Rain Bird,IQ (example),,,,,,,,,SIMULATED example for the upload demo: not the real system
+HH-SAT-1,satellite,42.2719761,-83.6962108,,,Satellite 1,,,,,,,,,,,,HH-CTRL,SIMULATED example for the upload demo: not the real system
+HH-IV-1,isolation_valve,42.2708758,-83.6947913,,,Gate valve 1,,,,,,,,,4,,,,SIMULATED example for the upload demo: not the real system
+1-G1,rotor,42.2703343,-83.6926029,G01,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,1,HH-SAT-1,HH-IV-1,SIMULATED example for the upload demo: not the real system
+1-G2,rotor,42.2704511,-83.6927729,G01,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,2,HH-SAT-1,HH-IV-1,SIMULATED example for the upload demo: not the real system
+1-G3,rotor,42.2703343,-83.6929429,G01,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,3,HH-SAT-1,HH-IV-1,SIMULATED example for the upload demo: not the real system
+1-G4,rotor,42.2702175,-83.6927729,G01,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,4,HH-SAT-1,HH-IV-1,SIMULATED example for the upload demo: not the real system
+1-QC,quick_coupler,42.2704241,-83.6925301,,,,,,,,,,,,,,,HH-IV-1,SIMULATED example for the upload demo: not the real system
+1-F1,rotor,42.2711877,-83.6948125,F01,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,5,HH-SAT-1,LAT-F01,SIMULATED example for the upload demo: not the real system
+,lateral,42.2711877,-83.6948125,F01,,,LAT-F01,2,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+1-F2,rotor,42.2709657,-83.6942483,F01,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,6,HH-SAT-1,LAT-F01,SIMULATED example for the upload demo: not the real system
+,lateral,42.2709657,-83.6942483,F01,,,LAT-F01,3,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+1-F3,rotor,42.2707289,-83.693695,F01,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,7,HH-SAT-1,LAT-F01,SIMULATED example for the upload demo: not the real system
+,lateral,42.2707289,-83.693695,F01,,,LAT-F01,4,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+1-F4,rotor,42.2705237,-83.6932155,F01,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,8,HH-SAT-1,LAT-F01,SIMULATED example for the upload demo: not the real system
+,lateral,42.2705237,-83.6932155,F01,,,LAT-F01,5,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+,lateral,42.2708758,-83.6947913,F01,,,LAT-F01,1,,,,,,,2,,,HH-IV-1,SIMULATED example for the upload demo: not the real system
+HH-SAT-2,satellite,42.2707971,-83.6922771,,,Satellite 2,,,,,,,,,,,,HH-CTRL,SIMULATED example for the upload demo: not the real system
+HH-IV-2,isolation_valve,42.2719626,-83.6944449,,,Gate valve 2,,,,,,,,,4,,,,SIMULATED example for the upload demo: not the real system
+2-G1,rotor,42.2726533,-83.696695,G02,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,1,HH-SAT-2,HH-IV-2,SIMULATED example for the upload demo: not the real system
+2-G2,rotor,42.2727701,-83.696865,G02,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,2,HH-SAT-2,HH-IV-2,SIMULATED example for the upload demo: not the real system
+2-G3,rotor,42.2726533,-83.697035,G02,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,3,HH-SAT-2,HH-IV-2,SIMULATED example for the upload demo: not the real system
+2-G4,rotor,42.2725365,-83.696865,G02,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,4,HH-SAT-2,HH-IV-2,SIMULATED example for the upload demo: not the real system
+2-QC,quick_coupler,42.2727431,-83.6966222,,,,,,,,,,,,,,,HH-IV-2,SIMULATED example for the upload demo: not the real system
+2-F1,rotor,42.2716342,-83.6944471,F02,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,5,HH-SAT-2,LAT-F02,SIMULATED example for the upload demo: not the real system
+,lateral,42.2716342,-83.6944471,F02,,,LAT-F02,2,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+2-F2,rotor,42.2719581,-83.6950692,F02,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,6,HH-SAT-2,LAT-F02,SIMULATED example for the upload demo: not the real system
+,lateral,42.2719581,-83.6950692,F02,,,LAT-F02,3,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+2-F3,rotor,42.2722307,-83.695733,F02,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,7,HH-SAT-2,LAT-F02,SIMULATED example for the upload demo: not the real system
+,lateral,42.2722307,-83.695733,F02,,,LAT-F02,4,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+2-F4,rotor,42.2724505,-83.6963216,F02,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,8,HH-SAT-2,LAT-F02,SIMULATED example for the upload demo: not the real system
+,lateral,42.2724505,-83.6963216,F02,,,LAT-F02,5,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+,lateral,42.2719626,-83.6944449,F02,,,LAT-F02,1,,,,,,,2,,,HH-IV-2,SIMULATED example for the upload demo: not the real system
+HH-SAT-3,satellite,42.2724516,-83.6974268,,,Satellite 3,,,,,,,,,,,,HH-CTRL,SIMULATED example for the upload demo: not the real system
+HH-IV-3,isolation_valve,42.2726551,-83.6970623,,,Gate valve 3,,,,,,,,,4,,,,SIMULATED example for the upload demo: not the real system
+3-G1,rotor,42.2732536,-83.6968621,G03,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,1,HH-SAT-3,HH-IV-3,SIMULATED example for the upload demo: not the real system
+3-G2,rotor,42.2733704,-83.6970321,G03,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,2,HH-SAT-3,HH-IV-3,SIMULATED example for the upload demo: not the real system
+3-G3,rotor,42.2732536,-83.6972021,G03,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,3,HH-SAT-3,HH-IV-3,SIMULATED example for the upload demo: not the real system
+3-G4,rotor,42.2731368,-83.6970321,G03,green,,,,Rain Bird,Eagle 751 (example),180,65,19.5,80,,4,HH-SAT-3,HH-IV-3,SIMULATED example for the upload demo: not the real system
+3-QC,quick_coupler,42.2733434,-83.6967893,,,,,,,,,,,,,,,HH-IV-3,SIMULATED example for the upload demo: not the real system
+3-F1,rotor,42.2727384,-83.6974161,F03,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,5,HH-SAT-3,LAT-F03,SIMULATED example for the upload demo: not the real system
+,lateral,42.2727384,-83.6974161,F03,,,LAT-F03,2,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+3-F2,rotor,42.2728789,-83.6973114,F03,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,6,HH-SAT-3,LAT-F03,SIMULATED example for the upload demo: not the real system
+,lateral,42.2728789,-83.6973114,F03,,,LAT-F03,3,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+3-F3,rotor,42.2730194,-83.6972066,F03,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,7,HH-SAT-3,LAT-F03,SIMULATED example for the upload demo: not the real system
+,lateral,42.2730194,-83.6972066,F03,,,LAT-F03,4,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+3-F4,rotor,42.2731412,-83.6971159,F03,fairway,,,,Rain Bird,Eagle 900 (example),360,85,32,80,,8,HH-SAT-3,LAT-F03,SIMULATED example for the upload demo: not the real system
+,lateral,42.2731412,-83.6971159,F03,,,LAT-F03,5,,,,,,,2,,,,SIMULATED example for the upload demo: not the real system
+,lateral,42.2726551,-83.6970623,F03,,,LAT-F03,1,,,,,,,2,,,HH-IV-3,SIMULATED example for the upload demo: not the real system
+,mainline,42.2716022,-83.6966821,,,Mainline holes 1-3,HH-ML-1,1,,,,,,,6,,,,SIMULATED example for the upload demo: not the real system
+,mainline,42.2708758,-83.6947913,,,Mainline holes 1-3,HH-ML-1,2,,,,,,,6,,,,SIMULATED example for the upload demo: not the real system
+,mainline,42.270101,-83.6929552,,,Mainline holes 1-3,HH-ML-1,3,,,,,,,6,,,,SIMULATED example for the upload demo: not the real system
+,mainline,42.2708828,-83.692371,,,Mainline holes 1-3,HH-ML-1,4,,,,,,,6,,,,SIMULATED example for the upload demo: not the real system
+,mainline,42.2719626,-83.6944449,,,Mainline holes 1-3,HH-ML-1,5,,,,,,,6,,,,SIMULATED example for the upload demo: not the real system
+,mainline,42.2728939,-83.696701,,,Mainline holes 1-3,HH-ML-1,6,,,,,,,6,,,,SIMULATED example for the upload demo: not the real system
+,mainline,42.2721867,-83.6974114,,,Mainline holes 1-3,HH-ML-1,7,,,,,,,6,,,,SIMULATED example for the upload demo: not the real system
+,mainline,42.2726551,-83.6970623,,,Mainline holes 1-3,HH-ML-1,8,,,,,,,6,,,,SIMULATED example for the upload demo: not the real system
+,mainline,42.2731234,-83.6967132,,,Mainline holes 1-3,HH-ML-1,9,,,,,,,6,,,,SIMULATED example for the upload demo: not the real system

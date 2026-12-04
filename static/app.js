@@ -1,7 +1,7 @@
 /* Fairway front end — plain JS + Leaflet. Advisory only. */
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const api = async (p, body) => { const r = await fetch(p, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {}); const j = await r.json(); if (!r.ok) throw new Error(j.error||r.status); return j; };
+const api = async (p, body) => { const r = await fetch(p, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), credentials:'same-origin'} : {credentials:'same-origin'}); const j = await r.json(); if (r.status === 401 && !p.startsWith('/api/auth/') && window.showAuth) showAuth(); if (!r.ok) throw new Error(j.error||r.status); return j; };
 const toast = m => { const t = document.createElement('div'); t.className='toast'; t.textContent=m; document.body.appendChild(t); setTimeout(()=>t.remove(), 2600); };
 const COL = {Water:'#1f6fd6', Hold:'#2f8a52', Check:'#c27a06', none:'#8a968e'};
 const fmtT = iso => iso ? new Date(iso).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'America/Detroit'}) : '—';
@@ -16,14 +16,16 @@ const assetById = id => B?.assets.find(a => a.id === id);
 async function search(inp, box) {
   const q = inp.value.trim(); const rs = await api('/api/courses?q=' + encodeURIComponent(q));
   box.hidden = false;
-  box.innerHTML = rs.map(r => `<div data-id="${r.id}"><b>${esc(r.name)}</b> ${r.flagship?'<span class="badge b-live">Flagship · full demo</span>':''}<small>${esc(r.city)} · ${esc(r.aliases)}</small></div>`).join('')
-    + `<div data-new="1"><b>+ Set up a new property</b><small>Not listed? Add it, then add zones & assets</small></div>`;
-  box.onclick = e => { const d = e.target.closest('div[data-id],div[data-new]'); if (!d) return; box.hidden = true; inp.value='';
-    if (d.dataset.new) return newProperty(q); openCourse(d.dataset.id); };
+  box.innerHTML = rs.map(r => `<div data-id="${r.id}" data-role="${r.role || ''}" data-managed="${r.managed ? 1 : ''}"><b>${esc(r.name)}</b> ${r.role ? `<span class="badge b-live">${r.role === 'technician' ? 'Technician' : 'Superintendent'}</span>` : r.managed ? '<span class="badge b-adv">Managed by its team</span>' : '<span class="badge b-sim">+ Add to my courses</span>'}<small>${esc(r.city)} · ${esc(r.aliases)}</small></div>`).join('')
+    + `<div data-new="1"><b>+ Set up a new property</b><small>Not listed? Add it, then upload your irrigation map</small></div>`;
+  box.onclick = async e => { const d = e.target.closest('div[data-id],div[data-new]'); if (!d) return; box.hidden = true; inp.value='';
+    if (d.dataset.new) return newProperty(q);
+    if (!d.dataset.role) { if (d.dataset.managed) return toast('That course already has a superintendent on Fairway. Ask them to add you from Account → Team.');
+      try { await api('/api/account/courses', {course_id: d.dataset.id}); await loadMe(); toast('Added to your courses — you are its superintendent'); } catch (err) { return toast(err.message); } }
+    openCourse(d.dataset.id); };
 }
 for (const [i,b] of [['#q','#res'],['#q2','#res2']]) { $(i).addEventListener('input', () => search($(i), $(b))); $(i).addEventListener('focus', () => search($(i), $(b))); }
 document.addEventListener('click', e => { if (!e.target.closest('.search')) $$('.results').forEach(r => r.hidden = true); });
-$('#demo').onclick = () => openCourse('um');
 // the logo always leads back to the start page, whichever role or property is open
 const goHome = () => { $('#splash').hidden = false; $$('.results').forEach(r => r.hidden = true); $('#q2').value = ''; };
 $('#home').onclick = goHome;
@@ -32,12 +34,12 @@ async function newProperty(q) {
   const city = prompt('City, State', '') || '';
   const ll = (prompt('Course centre "lat, lng" (from the map or scorecard)', '42.28, -83.74') || '').split(',').map(Number);
   if (ll.length < 2 || ll.some(isNaN)) return toast('Need a valid lat, lng');
-  const r = await api('/api/courses', {name, city, lat: ll[0], lng: ll[1]}); openCourse(r.id);
+  const r = await api('/api/courses', {name, city, lat: ll[0], lng: ll[1]}); await loadMe(); openCourse(r.id);
 }
 
 /* ---------------- load ---------------- */
 async function openCourse(id, cause) {
-  $('#splash').hidden = true;
+  $('#splash').hidden = true; $('#account').hidden = true;
   let nb;
   try { nb = await api(`/api/course/${id}/bundle` + (DATE ? `?date=${DATE}` : '') + (cause ? (DATE?'&':'?') + 'cause=' + encodeURIComponent(cause) : '')); }
   catch (e) { toast('Could not open that property: ' + e.message); if (!B) goHome(); return; }
@@ -45,11 +47,12 @@ async function openCourse(id, cause) {
     if (COURSE) { view = 'map'; document.querySelectorAll('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v === 'map')); } }
   COURSE = id; B = nb;
   DATE = B.date;
+  COURSE_ROLE = B.course.role; ROLE = COURSE_ROLE === 'technician' ? 'tech' : (PREVIEW_TECH ? 'tech' : 'super'); applyRole();
+  try { localStorage.setItem('fw-course:' + (USER?.username || ''), id); } catch(e) {}
   const sc = B.config.scenario;
   $('#scenBadge').innerHTML = sc ? `<span class="badge b-sim" title="${esc(sc.label)}">Demo scenario · ${B.date}</span>` : `<span class="badge b-live">${B.date}</span>`;
-  $('#scen').textContent = sc ? sc.label + ' · scenario clock ' + fmtD(B.now) : 'Property setup — add zones and assets from the map';
+  $('#scen').textContent = sc ? sc.label + ' · scenario clock ' + fmtD(B.now) : (B.assets.length ? 'Your irrigation map · ' + B.assets.length + ' items' : 'Property setup — upload your irrigation CSV from the map (⬆ Upload CSV)');
   $('#scen').hidden = false;
-  try { localStorage.setItem('fw-course', id); } catch(e) {}
   drawMap(); renderSide(); renderView(); if (sel.type) select(sel.type, sel.id, true);
 }
 async function reload(cause) { await openCourse(COURSE, cause); }
@@ -101,13 +104,13 @@ function drawMap() {
       L.polyline(a.geom.coords, lineStyle[a.kind]||{color:'#fff'}).on('click', pick(a)).addTo(L_[grp[a.kind]||'mainline']); continue;
     }
     const isHead = a.kind === 'rotor' || a.kind === 'spray';
-    if (isHead) { (HBZ[a.zone || '_'] = HBZ[a.zone || '_'] || []).push(a); continue; }  // shown only when their zone is selected
+    if (isHead && a.zone && B.zones.some(z => z.id === a.zone)) { (HBZ[a.zone] = HBZ[a.zone] || []).push(a); continue; }  // shown only when their zone is selected
     const r = a.zone ? recOf(a.zone) : null;
     const col = isHead ? (a.props.status && a.props.status !== 'ok' ? '#c23b2b' : (COL[r?.action] || '#ddd')) : a.kind === 'soil_sensor' ? '#b388ff' : '#ffd54d';
     const m = L.circleMarker(a.geom.coords, {radius: isHead ? 4 : 6.5, color: isHead ? '#ffffff' : '#0f2a1e', weight: isHead?1.5:2, fillColor: col, fillOpacity:1}).on('click', pick(a));
     m._fwHead = isHead;
     m.bindTooltip(a.label, {permanent:true, direction:'right', offset:[5,0], className:'lbl'+(isHead?'':' z')});
-    m.addTo(L_[isHead ? 'heads' : a.kind === 'soil_sensor' ? 'sensors' : 'devices']);
+    m.addTo(L_[isHead ? 'devices' : a.kind === 'soil_sensor' ? 'sensors' : 'devices']);
   }
   drawWOPins();
   drawOverlay();
@@ -132,7 +135,7 @@ function drawMap() {
     <div><i style="border-color:#ff9b30;border-top-style:dashed"></i>Comm cable</div><div><i style="border-color:#ffe14d;border-top-style:dotted"></i>24 VAC</div><div><i style="border-color:#ff4d4d;border-top-style:dashed"></i>120 V</div>
     <div class="lg-h">Devices</div>
     <div><i class="pt" style="background:#ffd54d"></i>Pump / valve / controller</div><div><i class="pt" style="background:#b388ff"></i>Soil sensor</div>
-    <div class="prov" style="display:block;margin-top:6px"><b>Holes & turf: OpenStreetMap</b> (ODbL). <b>Pipes, heads, wiring: simulated</b> until traced from the supplied drawings.</div></details>`;
+    <div class="prov" style="display:block;margin-top:6px"><b>Holes & turf: OpenStreetMap</b> (ODbL). ${COURSE === 'um' ? '<b>Pipes, heads, wiring: simulated</b> until traced from the supplied drawings.' : B.assets.some(a => a.source === "CSV upload") ? '<b>Pipes, heads, wiring:</b> from your uploaded CSV, field-verify.' : '<b>Irrigation:</b> none yet. Upload your CSV.'}</div></details>`;
   applyZoom(); showFocus(focusZone, focusHead); setTimeout(declutter, 50);
 }
 let ZPOLY = {}, HBZ = {}, LBZ = {}, focusZone = null, focusHead = null;
@@ -865,8 +868,8 @@ const WO_ST = {open:['Open','Check'], in_progress:['In progress','Water'], fixed
 const WO_PRI = {urgent:['Urgent','#c23b2b',0], high:['High','#c27a06',1], normal:['Normal','#5b6b62',2]};
 const WO_TYPES = ['Broken head','Head adjustment','Lateral break / stuck valve','Mainline leak','Valve won’t close','Wiring / decoder fault','Wet spot / drainage','Sensor fault','Other'];
 const urlRole = new URLSearchParams(location.search).get('role') || (location.hash === '#tech' ? 'tech' : null);
-let ROLE = urlRole || (() => { try { return localStorage.getItem('fw-role'); } catch(e) {} })() || 'super';
-let ME = (() => { try { return localStorage.getItem('fw-name'); } catch(e) {} })() || '';
+let USER = null, MYCOURSES = [], COURSE_ROLE = null, PREVIEW_TECH = urlRole === 'tech';
+let ROLE = 'super', ME = '';
 let reportMode = false, reportPin = null, woLayer = null, gpsWatch = null, gpsLayer = null, myPos = null;
 const woById = id => (B.workorders||[]).find(w => w.id === id);
 const woOf = aid => (B.workorders||[]).filter(w => w.asset_id === aid && w.status !== 'closed');
@@ -1000,7 +1003,7 @@ let woFilter = 'active';
 function renderWO() {
   const all = (B.workorders || []).slice(), tech = ROLE === 'tech';
   const active = w => w.status !== 'closed' && (!tech || w.status !== 'fixed');
-  const list = all.filter(w => woFilter === 'all' ? true : woFilter === 'mine' ? active(w) && ME && (w.assigned_to || '').toLowerCase() === ME.toLowerCase() : woFilter === 'done' ? !active(w) : active(w))
+  const list = all.filter(w => woFilter === 'all' ? true : woFilter === 'mine' ? active(w) && ME && [ME.toLowerCase(), (USER?.username || '').toLowerCase()].includes((w.assigned_to || '').toLowerCase()) : woFilter === 'done' ? !active(w) : active(w))
     .sort((a, b) => WO_PRI[a.priority][2] - WO_PRI[b.priority][2] || (myPos ? map.distance(myPos, a.coords) - map.distance(myPos, b.coords) : b.created_at.localeCompare(a.created_at)));
   const n = k => all.filter(w => w.status === k).length;
   $('#v-wo').innerHTML = `<div class="wo-page"><h1>${tech ? 'My work orders' : 'Work orders'}</h1>
@@ -1008,7 +1011,7 @@ function renderWO() {
    <div class="kpis wo-k"><div class="kpi"><b style="color:var(--check)">${n('open')}</b><span>Open</span></div><div class="kpi"><b style="color:var(--water)">${n('in_progress')}</b><span>In progress</span></div><div class="kpi"><b style="color:var(--hold)">${n('fixed')}</b><span>Fixed, to check</span></div><div class="kpi"><b>${n('closed')}</b><span>Closed</span></div></div>
    <div class="row wo-f">${[['active', 'To do'], ...(tech ? [['mine', 'Assigned to me']] : []), ['done', tech ? 'Done' : 'Fixed & closed'], ['all', 'All']].map(([k, l]) => `<button class="sm ${woFilter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}
     ${tech ? `<span class="grow"></span><button class="sm" id="wo-near">📍 Sort by distance</button>` : `<span class="grow"></span><button class="pri sm" id="wo-new">⚠ Report problem</button>`}</div>
-   ${tech ? `<div class="row" style="margin:6px 0"><label class="note" style="white-space:nowrap">Your name</label><input id="wo-me" value="${esc(ME)}" placeholder="so updates show who did the work"></div>` : ''}
+   ${tech ? `<p class="note" style="margin:6px 0">Signed in as <b>${esc(ME)}</b>${B.course.privacy?.tech_sees === 'assigned' && COURSE_ROLE === 'technician' ? ' · you see the orders assigned to you' : ''}</p>` : ''}
    ${list.map(w => { const pl = placeOf(w.coords, w.asset_id), d = myPos ? map.distance(myPos, w.coords) : null;
      return `<div class="card wo-c" data-wo="${w.id}" style="border-left:6px solid ${WO_PRI[w.priority][1]}"><div class="row"><b class="grow">${esc(w.title)}</b><span class="badge ${WO_ST[w.status][1]}">${WO_ST[w.status][0]}</span></div>
       <div class="sub">${esc(w.id)} · ${WO_PRI[w.priority][0]} · ${esc(w.type)}${w.asset_id ? ' · item <b>' + esc(w.asset_id) + '</b>' : ''}</div>
@@ -1019,24 +1022,22 @@ function renderWO() {
     if (e.target.id === 'wo-new') { goMap(); return startReport(null); }
     if (e.target.id === 'wo-near') { if (!window.isSecureContext) toast('Phone GPS needs an https link'); return navigator.geolocation?.getCurrentPosition(p => { myPos = [p.coords.latitude, p.coords.longitude]; myPos.acc = p.coords.accuracy; renderWO(); }, err => toast('Location unavailable: ' + err.message), {enableHighAccuracy: true, timeout: 10000}); }
     const c = e.target.closest('[data-wo]'); if (c) { goMap(); select('wo', c.dataset.wo); } };
-  const me = $('#wo-me'); if (me) me.onchange = () => { ME = me.value.trim(); try { localStorage.setItem('fw-name', ME); } catch (e) {} renderWO(); };
 }
 
 /* roles: a technician link opens straight into the work-order queue */
 function applyRole() {
   document.body.classList.toggle('tech', ROLE === 'tech');
-  try { localStorage.setItem('fw-role', ROLE); } catch (e) {}
-  $('#roleBtn').textContent = ROLE === 'tech' ? '🔧 Technician' : '👤 Superintendent';
+  document.body.classList.toggle('techonly', COURSE_ROLE === 'technician');
+  $('#roleBtn').textContent = COURSE_ROLE === 'technician' ? '🔧 Technician' : ROLE === 'tech' ? '👁 Technician preview' : '👤 Superintendent';
+  $('#roleBtn').title = COURSE_ROLE === 'technician' ? 'Your role on this course' : 'Preview what your technicians see';
+  $('#reset').hidden = !(COURSE === 'um' && COURSE_ROLE === 'superintendent');
   if (ROLE === 'tech' && !['map', 'wo', 'field'].includes(view)) { view = 'wo'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v === 'wo')); renderView(); }
 }
-$('#roleBtn').onclick = () => { ROLE = ROLE === 'tech' ? 'super' : 'tech'; applyRole(); if (B) { renderView(); if (sel.type) select(sel.type, sel.id, true); } };
+$('#roleBtn').onclick = () => { if (COURSE_ROLE !== 'superintendent') return; PREVIEW_TECH = !PREVIEW_TECH; ROLE = PREVIEW_TECH ? 'tech' : 'super'; applyRole(); if (B) { renderView(); if (sel.type) select(sel.type, sel.id, true); } };
 $('#mapReport').onclick = e => { e.stopPropagation(); startReport(null); };
 ['#maptools', '#layers', '#legend'].forEach(q => L.DomEvent.disableClickPropagation($(q)));
-applyRole();
-if (ROLE === 'tech' || urlRole) { (async () => { await openCourse((() => { try { return localStorage.getItem('fw-course'); } catch (e) {} })() || 'um');
-  if (ROLE === 'tech') { view = 'wo'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v === 'wo')); renderView(); }
-  const id = new URLSearchParams(location.search).get('wo'); if (id && woById(id)) { goMap(); select('wo', id); } })(); }
+// start-up (sign-in, my courses, reopening the last course) is in account.js
 
 document.addEventListener('click', e => { const g = e.target.closest('[data-goz]'); if (!g) return; e.preventDefault(); view = 'map'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v==='map')); renderView(); select('zone', g.dataset.goz); });
-$('#reset').onclick = async () => { if (!confirm('Reset the demo database to the seeded scenario?')) return; await api('/api/reset', {}); DATE = null; sel = {}; toast('Demo reset'); if (COURSE) reload(); };
+$('#reset').onclick = async () => { if (!confirm('Put the U-M demo back to its seeded scenario? Other courses and accounts are kept.')) return; await api('/api/reset', {}); DATE = null; sel = {}; toast('Demo reset'); if (COURSE) reload(); };
 

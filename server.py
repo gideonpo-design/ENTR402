@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
+import auth as A
 import engine
 import scheduler
 import seed as S
@@ -33,6 +34,7 @@ def conn():
     c = sqlite3.connect(DB, check_same_thread=False)
     c.execute("create table if not exists docs(course text, kind text, id text, data text, primary key(course, kind, id))")
     c.execute("create table if not exists courses(id text primary key, name text, city text, aliases text, lat real, lng real, flagship int, data text)")
+    A.schema(c)
     return c
 
 
@@ -57,12 +59,53 @@ def delete(course, kind, id_):
 
 
 # ------------------------------------------------------------------ seed
-def seed_all():
-    CX.execute("delete from docs")
-    CX.execute("delete from courses")
+OSM_HOLES = "osm-2026-12"   # bump when geo/<id>_osm.json changes, so existing databases pick up the new holes
+
+
+def seed_directory():
+    """The searchable courses: names, true centres and 18 holes from OpenStreetMap. Safe to run on every start:
+    it never touches a course's irrigation data, its members, or courses that users created."""
     for cid, name, city, aliases, lat, lng, flag in S.COURSES:
-        CX.execute("insert into courses values(?,?,?,?,?,?,?,?)", (cid, name, city, aliases, lat, lng, int(flag),
-                   json.dumps({"location": "approximate course centre — verify"})))
+        data = {"location": "course centre from OpenStreetMap holes (ODbL)" if cid != "um" else "OpenStreetMap routing (ODbL)", "holes_from": OSM_HOLES}
+        old = CX.execute("select data from courses where id=?", (cid,)).fetchone()
+        if old:
+            CX.execute("update courses set name=?, city=?, aliases=?, lat=?, lng=?, flagship=? where id=?", (name, city, aliases, lat, lng, int(flag), cid))
+        else:
+            CX.execute("insert into courses values(?,?,?,?,?,?,?,?)", (cid, name, city, aliases, lat, lng, int(flag), json.dumps(data)))
+        if cid != "um" and (not old or json.loads(old[0] or "{}").get("holes_from") != OSM_HOLES):
+            CX.execute("delete from docs where course=? and kind='hole'", (cid,))
+            for h in S.holes_from_osm(cid):
+                put(cid, "hole", h["id"], h)
+            CX.execute("update courses set data=? where id=?", (json.dumps(data), cid))
+    CX.commit()
+
+
+DEMO_ACCOUNTS = [  # created once if missing; a changed password is kept. Shared in README for the class demo.
+    ("umich", "GoBlue-Fairway26", "U-M Golf Course superintendent", [("um", "superintendent")]),
+    ("umtech", "GoBlue-Tech26", "Irrigation tech", [("um", "technician")]),
+    ("huronhills", "HuronHills-2026", "Huron Hills superintendent", [("huron-hills", "superintendent"), ("um", "superintendent")]),
+]
+
+
+def ensure_demo_accounts():
+    now = datetime.now(TZ).isoformat(timespec="seconds")
+    for username, pw, name, roles in DEMO_ACCOUNTS:
+        u = A.user_by_name(CX, username)
+        if not u:
+            u = A.create_user(CX, username, pw, name, now)
+            for cid, role in roles:
+                A.add_member(CX, u["id"], cid, role, now, "demo setup")
+    CX.commit()
+
+
+def seed_all():
+    seed_directory()
+    seed_um()
+
+
+def seed_um():
+    """The fully filled-in U-M demo (simulated summer scenario). Reset puts back only this course."""
+    CX.execute("delete from docs where course='um'")
     holes, zones, assets = S.build_um()
     cfg = {"allowed_start": "21:00", "allowed_end": "06:00", "pump_gpm": 300, "pump_note": "Pump station rated 900 GPM; Pump 1 offline for bearing repair (scenario) — 300 GPM available", "max_concurrent": 6, "round_hours": 4.5,
            "buffer_min": 30, "wind_max_mph": 15, "freeze_f": 36, "tz": "America/Detroit", "mode": "advisory",
@@ -464,9 +507,14 @@ def alerts_for(course):
     return out
 
 
-def bundle(course, d, cause=None):
+def course_privacy(course):
+    return {**A.DEFAULT_COURSE_PRIVACY, **(cfg_of(course).get("privacy") or {})}
+
+
+def bundle(course, d, cause=None, user=None, role=None):
     c = CX.execute("select * from courses where id=?", (course,)).fetchone()
-    info = {"id": c[0], "name": c[1], "city": c[2], "aliases": c[3], "lat": c[4], "lng": c[5], "flagship": bool(c[6])}
+    info = {"id": c[0], "name": c[1], "city": c[2], "aliases": c[3], "lat": c[4], "lng": c[5], "flagship": bool(c[6]),
+            "role": role, "privacy": course_privacy(course)}
     recs = compute_recs(course, d, cause)
     plan = plan_for(course, d, recs)
     return {"course": info, "config": cfg_of(course), "date": d.isoformat(), "now": now_for(course).isoformat(),
@@ -475,7 +523,172 @@ def bundle(course, d, cause=None):
             "readings": all_(course, "reading"), "weather": all_(course, "weather"), "events": all_(course, "event"),
             "overrides": all_(course, "override"), "teetimes": all_(course, "teetime"), "schedules": all_(course, "schedule"),
             "blackouts": all_(course, "blackout"), "overlays": all_(course, "overlay"), "imports": all_(course, "import"),
-            "telemetry": all_(course, "telemetry"), "workorders": all_(course, "workorder")}
+            "telemetry": all_(course, "telemetry"), "workorders": visible_orders(course, user, role)}
+
+
+def visible_orders(course, user, role):
+    ws = all_(course, "workorder")
+    if role == "technician" and course_privacy(course)["tech_sees"] == "assigned" and user:
+        mine = {user["name"].lower(), user["username"].lower()}
+        ws = [w for w in ws if (w.get("assigned_to") or "").strip().lower() in mine]
+    return ws
+
+
+# ------------------------------------------------------------------ irrigation map upload (CSV)
+CSV_KINDS = {"rotor": "rotor", "head": "rotor", "sprinkler": "rotor", "spray": "spray", "valve": "isolation_valve", "gate_valve": "isolation_valve",
+             "isolation_valve": "isolation_valve", "main_valve": "main_valve", "quick_coupler": "quick_coupler", "qc": "quick_coupler",
+             "controller": "controller", "satellite": "controller", "decoder": "controller", "pump": "pump_station", "pump_station": "pump_station",
+             "backflow": "backflow", "water_source": "water_source", "flow_meter": "flow_meter", "pressure_sensor": "pressure_sensor",
+             "soil_sensor": "soil_sensor", "weather_station": "weather_station", "mainline": "mainline", "lateral": "lateral",
+             "comm_cable": "comm_cable", "control_wire": "control_wire", "wire": "control_wire", "power_120v": "power_120v"}
+LINE_KINDS = {"mainline", "lateral", "comm_cable", "control_wire", "power_120v"}
+CSV_PROPS = ("manufacturer", "model", "nozzle", "arc", "radius_ft", "rated_gpm", "rated_psi", "size_in", "diameter_in", "station", "controller", "material", "notes")
+
+
+def _hull(pts):
+    pts = sorted(set(map(tuple, pts)))
+    if len(pts) < 3:
+        return [list(p) for p in pts]
+    cross = lambda o, a, b: (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, up = [], []
+    for p_ in pts:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p_) <= 0: lo.pop()
+        lo.append(p_)
+    for p_ in reversed(pts):
+        while len(up) >= 2 and cross(up[-2], up[-1], p_) <= 0: up.pop()
+        up.append(p_)
+    return [list(p_) for p_ in lo[:-1] + up[:-1]]
+
+
+def _zone_shape(pts, pad_m):
+    """Area each zone's heads water: the heads' outline pushed out by a typical throw, as a polygon and square feet."""
+    c = [sum(p_[0] for p_ in pts) / len(pts), sum(p_[1] for p_ in pts) / len(pts)]
+    k = 111320 * math.cos(math.radians(c[0]))
+    ring = []
+    for p_ in pts:
+        for i in range(12):
+            a = 2 * math.pi * i / 12
+            ring.append((round(p_[0] + pad_m * math.sin(a) / 111320, 7), round(p_[1] + pad_m * math.cos(a) / k, 7)))
+    h = _hull(ring)
+    area = 0.0
+    for i in range(len(h)):
+        x1, y1 = h[i][1] * k, h[i][0] * 111320
+        x2, y2 = h[i - 1][1] * k, h[i - 1][0] * 111320
+        area += x1 * y2 - x2 * y1
+    return h, round(abs(area) / 2 * 10.7639)
+
+
+def do_irrigation_csv(course, rows, commit, replace, who):
+    """One row per item; pipes and wires are several rows sharing a line_id, in seq order. Every row is checked;
+    nothing is saved unless commit is true and no row has an error."""
+    c = CX.execute("select lat, lng from courses where id=?", (course,)).fetchone()
+    holes = all_(course, "hole")
+    norm = lambda r: {str(k).strip().lower().replace(" ", "_"): (str(v).strip() if v is not None else "") for k, v in r.items()}
+    errs, points, lines, ids = [], [], {}, set()
+    existing = {a["id"] for a in all_(course, "asset") if not (replace and a.get("source") == "CSV upload")}
+    for i, r0 in enumerate(rows, start=2):  # row 1 is the header
+        r = norm(r0)
+        if not any(r.values()):
+            continue
+        kind = CSV_KINDS.get(r.get("kind", "").lower().replace(" ", "_").replace("-", "_"))
+        lat = r.get("lat") or r.get("latitude")
+        lng = r.get("lng") or r.get("lon") or r.get("long") or r.get("longitude")
+        if not kind:
+            errs.append({"row": i, "error": f"Unknown kind '{r.get('kind', '')}'"}); continue
+        try:
+            lat, lng = float(lat), float(lng)
+        except (TypeError, ValueError):
+            errs.append({"row": i, "error": "lat and lng must be numbers (decimal degrees)"}); continue
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+            errs.append({"row": i, "error": "lat/lng out of range"}); continue
+        far = math.hypot((lat - c[0]) * 111.32, (lng - c[1]) * 111.32 * math.cos(math.radians(c[0])))
+        if far > 4:
+            errs.append({"row": i, "error": f"{far:.1f} km from the course: check the coordinates (or lat/lng swapped)"}); continue
+        props = {k: r[k] for k in CSV_PROPS if r.get(k)}
+        for k in ("arc", "radius_ft", "rated_gpm", "rated_psi", "size_in", "diameter_in", "station"):
+            if k in props:
+                try: props[k] = float(props[k]) if "." in props[k] else int(props[k])
+                except ValueError: errs.append({"row": i, "error": f"{k} must be a number"})
+        if kind in LINE_KINDS:
+            lid = r.get("line_id") or r.get("id")
+            if not lid:
+                errs.append({"row": i, "error": "pipe and wire rows need a line_id (one per pipe run)"}); continue
+            try: seq = float(r.get("seq") or len(lines.get(lid, {"pts": []})["pts"]))
+            except ValueError: errs.append({"row": i, "error": "seq must be a number"}); continue
+            L = lines.setdefault(lid, {"kind": kind, "pts": [], "zone": r.get("zone") or None, "props": {}, "label": r.get("label") or lid, "row": i, "upstream": r.get("upstream") or None})
+            if L["kind"] != kind:
+                errs.append({"row": i, "error": f"line {lid} mixes {L['kind']} and {kind}"}); continue
+            L["pts"].append((seq, [round(lat, 7), round(lng, 7)])); L["props"].update(props)
+        else:
+            aid = r.get("id") or f"{kind[:3].upper()}-{i}"
+            if aid in ids or aid in existing:
+                errs.append({"row": i, "error": f"id {aid} is used twice (or already on the map)"}); continue
+            ids.add(aid)
+            points.append({"id": aid, "kind": kind, "label": r.get("label") or aid, "geom": {"type": "Point", "coords": [round(lat, 7), round(lng, 7)]},
+                           "props": dict(props, status="ok") if kind in ("rotor", "spray") else props, "zone": r.get("zone") or None,
+                           "zone_kind": r.get("zone_kind", "").lower(), "upstream": r.get("upstream") or None})
+    out_lines = []
+    for lid, L in lines.items():
+        if len(L["pts"]) < 2:
+            errs.append({"row": L["row"], "error": f"line {lid} has only one point"}); continue
+        if lid in existing:
+            errs.append({"row": L["row"], "error": f"id {lid} is already on the map"}); continue
+        out_lines.append({"id": lid, "kind": L["kind"], "label": L["label"], "zone": L["zone"], "upstream": L["upstream"], "props": L["props"],
+                          "geom": {"type": "Line", "coords": [p_ for _, p_ in sorted(L["pts"], key=lambda t: t[0])]}})
+    # zones named in the file: new ones get the agronomy defaults for their kind, drawn around their heads
+    have = {z["id"] for z in all_(course, "zone")}
+    by_zone = {}
+    for a in points:
+        if a["zone"] and a["kind"] in ("rotor", "spray"):
+            by_zone.setdefault(a["zone"], []).append(a)
+    new_zones = []
+    for zid, heads in by_zone.items():
+        if zid in have:
+            continue
+        pts = [a["geom"]["coords"] for a in heads]
+        zk = next((a["zone_kind"] for a in heads if a["zone_kind"] in S.ZONE_DEFAULTS), None)
+        near = min(holes, key=lambda h: min(math.dist(h["green"], pts[0]), math.dist(h["tee"], pts[0]), math.dist(h["centerline"][len(h["centerline"]) // 2], pts[0]))) if holes else None
+        if not zk:  # guess from where the heads sit; the superintendent can change it in zone settings
+            zk = "rough"
+            if near:
+                cen_ = [sum(p_[0] for p_ in pts) / len(pts), sum(p_[1] for p_ in pts) / len(pts)]
+                dm = lambda a, b: math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 111320 * math.cos(math.radians(a[0])))
+                if dm(cen_, near["green"]) < 30: zk = "green"
+                elif dm(cen_, near["tee"]) < 30: zk = "tee"
+                elif min(dm(cen_, q) for q in near["centerline"]) < 35: zk = "fairway"
+        radius_m = (sum(float(a["props"].get("radius_ft") or 60) for a in heads) / len(heads)) * 0.3048 * 0.6
+        poly, area = _zone_shape(pts, radius_m)
+        gpms = [float(a["props"]["rated_gpm"]) for a in heads if a["props"].get("rated_gpm")]
+        z = dict(S.ZONE_DEFAULTS[zk], id=zid, name=f"Zone {zid}", kind=zk, holes=[{"hole": near["number"], "share": 1.0}] if near else [],
+                 area_sqft=area, anchor=None, poly=poly, aliases=[zid], gpm=round(sum(gpms), 1) if gpms else None,
+                 rate_source="design (uncalibrated): run a catch-can test", geometry_source="Outline of the uploaded heads plus 60% of their throw",
+                 slope_source="not measured", source="CSV upload")
+        new_zones.append(z)
+    summary = {"points": len(points), "lines": len(out_lines), "new_zones": [{"id": z["id"], "kind": z["kind"], "heads": len(by_zone[z["id"]])} for z in new_zones],
+               "kinds": {}, "errors": errs[:50], "error_count": len(errs),
+               "features": [{"id": a["id"], "kind": a["kind"], "geom": a["geom"]} for a in points + out_lines]}
+    for a in points + out_lines:
+        summary["kinds"][a["kind"]] = summary["kinds"].get(a["kind"], 0) + 1
+    if not commit or errs:
+        summary["committed"] = False
+        return summary
+    now = datetime.now(TZ).isoformat(timespec="seconds")
+    if replace:
+        for a in all_(course, "asset"):
+            if a.get("source") == "CSV upload":
+                delete(course, "asset", a["id"])
+        for z in all_(course, "zone"):
+            if z.get("source") == "CSV upload" and z["id"] not in by_zone:
+                delete(course, "zone", z["id"])
+    for a in points + out_lines:
+        a.pop("zone_kind", None)
+        a.update(source="CSV upload", verification="uploaded — field-verify", history=[{"at": now, "who": who, "what": "uploaded from irrigation CSV"}], service=[])
+        put(course, "asset", a["id"], a)
+    for z in new_zones:
+        put(course, "zone", z["id"], z)
+    CX.commit()
+    summary["committed"] = True
+    return summary
 
 
 # ------------------------------------------------------------------ imports
@@ -564,14 +777,42 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def send(self, code, body, ctype="application/json"):
+    def send(self, code, body, ctype="application/json", cookie=None):
         b = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(b)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        if cookie is not None:  # the session token is never readable by page scripts
+            secure = "; Secure" if os.environ.get("FAIRWAY_HTTPS") else ""
+            age = A.SESSION_DAYS * 86400 if cookie else 0
+            self.send_header("Set-Cookie", f"fw_session={cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}")
         self.end_headers()
         self.wfile.write(b)
+
+    def token(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "fw_session":
+                return v
+        return None
+
+    def me(self):
+        return A.session_user(CX, self.token())
+
+    def need(self, user, cid, roles=A.ROLES):
+        """None if allowed, else the refusal to send. Courses are private to their members."""
+        if not user:
+            return (401, {"error": "Please sign in"})
+        r = A.role_in(CX, user["id"], cid)
+        if r is None:
+            return (403, {"error": "You don't have access to this course"})
+        if r not in roles:
+            return (403, {"error": "Only the course's superintendent can do that"})
+        return None
 
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -583,18 +824,42 @@ class H(BaseHTTPRequestHandler):
         p = u.path
         with LOCK:
             try:
+                user = self.me() if p.startswith(("/api/", "/private/")) else None
+                if p == "/api/auth/me":
+                    if not user:
+                        return self.send(401, {"error": "Please sign in"})
+                    mine = {m["course_id"]: m["role"] for m in A.courses_of(CX, user["id"])}
+                    rows = CX.execute("select id,name,city,lat,lng,flagship from courses").fetchall()
+                    cs = [dict(zip(["id", "name", "city", "lat", "lng", "flagship"], r), role=mine[r[0]]) for r in rows if r[0] in mine]
+                    cs.sort(key=lambda c: list(mine).index(c["id"]))
+                    return self.send(200, {"user": {"username": user["username"], "name": user["name"], "created": user["created"], "privacy": user["privacy"]},
+                                           "courses": cs})
+                if p.startswith(("/api/", "/private/")) and not user:
+                    return self.send(401, {"error": "Please sign in"})
                 if p == "/api/courses":
                     s = q.get("q", "").lower().strip()
                     rows = CX.execute("select id,name,city,aliases,lat,lng,flagship from courses").fetchall()
-                    res = [dict(zip(["id", "name", "city", "aliases", "lat", "lng", "flagship"], r)) for r in rows]
+                    mine = {m["course_id"]: m["role"] for m in A.courses_of(CX, user["id"])}
+                    res = [dict(zip(["id", "name", "city", "aliases", "lat", "lng", "flagship"], r), role=mine.get(r[0]),
+                                managed=A.superintendents(CX, r[0]) > 0) for r in rows]
                     if s:
                         res = [r for r in res if all(t in (r["name"] + " " + r["city"] + " " + r["aliases"]).lower() for t in s.split())]
                     res.sort(key=lambda r: (not r["flagship"], r["name"]))
                     return self.send(200, res)
+                if p.startswith("/api/course/") and p.endswith("/team"):
+                    cid = p.split("/")[3]
+                    no = self.need(user, cid, ("superintendent",))
+                    if no:
+                        return self.send(*no)
+                    return self.send(200, {"team": A.team(CX, cid), "privacy": course_privacy(cid)})
+                if p.startswith("/api/course/"):
+                    no = self.need(user, p.split("/")[3])
+                    if no:
+                        return self.send(*no)
                 if p.startswith("/api/course/") and p.endswith("/bundle"):
                     cid = p.split("/")[3]
                     d = date.fromisoformat(q.get("date") or (cfg_of(cid).get("scenario") or {}).get("date") or datetime.now(TZ).date().isoformat())
-                    return self.send(200, bundle(cid, d, q.get("cause")))
+                    return self.send(200, bundle(cid, d, q.get("cause"), user, A.role_in(CX, user["id"], cid)))
                 if p.startswith("/api/course/") and p.endswith("/geojson"):
                     cid = p.split("/")[3]
                     feats = []
@@ -606,7 +871,9 @@ class H(BaseHTTPRequestHandler):
                             geom = {"type": "LineString", "coordinates": [[c[1], c[0]] for c in g["coords"]]}
                         feats.append({"type": "Feature", "geometry": geom, "properties": {k: v for k, v in a.items() if k != "geom"}})
                     return self.send(200, json.dumps({"type": "FeatureCollection", "features": feats}).encode(), "application/geo+json")
-                if p.startswith("/private/"):
+                if p.startswith("/private/"):  # field photos: signed-in members only
+                    if not A.courses_of(CX, user["id"]):
+                        return self.send(403, {"error": "No access"})
                     fn = os.path.basename(p)
                     fp = os.path.join(ROOT, "private", fn)
                     if os.path.isfile(fp):
@@ -635,19 +902,73 @@ class H(BaseHTTPRequestHandler):
         parts = u.path.strip("/").split("/")
         with LOCK:
             try:
+                if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                    return self.send(415, {"error": "JSON only"})  # also stops cross-site form posts
                 b = self.body()
-                if u.path == "/api/reset":
-                    seed_all()
+                now = datetime.now(TZ).isoformat(timespec="seconds")
+                agent = self.headers.get("User-Agent") or ""
+                if u.path == "/api/auth/signup":
+                    try:
+                        nu = A.create_user(CX, (b.get("username") or "").strip(), b.get("password") or "", b.get("name") or "", now)
+                    except ValueError as e:
+                        return self.send(400, {"error": str(e)})
+                    t = A.new_session(CX, nu["id"], agent)
+                    CX.commit()
+                    return self.send(200, {"ok": True}, cookie=t)
+                if u.path == "/api/auth/login":
+                    try:
+                        _, t = A.login(CX, (b.get("username") or "").strip(), b.get("password") or "", agent)
+                    except ValueError as e:
+                        return self.send(401, {"error": str(e)})
+                    CX.commit()
+                    return self.send(200, {"ok": True}, cookie=t)
+                if u.path == "/api/auth/logout":
+                    A.end_session(CX, self.token())
+                    CX.commit()
+                    return self.send(200, {"ok": True}, cookie="")
+                user = self.me()
+                if not user:
+                    return self.send(401, {"error": "Please sign in"})
+                if u.path.startswith("/api/account/"):
+                    return self.account(user, parts[2], b, now)
+                if u.path == "/api/reset":  # puts back the U-M demo only; other courses and all accounts are kept
+                    no = self.need(user, "um", ("superintendent",))
+                    if no:
+                        return self.send(*no)
+                    seed_um()
                     return self.send(200, {"ok": True})
-                if u.path == "/api/courses":
+                if u.path == "/api/courses":  # a new property: its creator is its superintendent
                     cid = "c-" + uuid.uuid4().hex[:6]
                     CX.execute("insert into courses values(?,?,?,?,?,?,?,?)", (cid, b["name"], b.get("city", ""), b.get("aliases", ""),
                                float(b["lat"]), float(b["lng"]), 0, "{}"))
+                    A.add_member(CX, user["id"], cid, "superintendent", now, user["username"])
                     CX.commit()
                     return self.send(200, {"id": cid})
                 cid, action = parts[2], parts[3]
-                now = datetime.now(TZ).isoformat(timespec="seconds")
-                who = b.get("who") or "superintendent"
+                role = A.role_in(CX, user["id"], cid)
+                # technicians: update orders they work on, log service and meter readings; everything else is the superintendent's
+                tech_ok = action in ("service", "reading") or (action == "workorder" and b.get("id"))
+                no = self.need(user, cid, A.ROLES if tech_ok else ("superintendent",))
+                if no:
+                    return self.send(*no)
+                if role == "technician" and action == "workorder" and b.get("id") not in {w["id"] for w in visible_orders(cid, user, role)}:
+                    return self.send(403, {"error": "That work order isn't shared with you"})
+                who = user["name"] if user["privacy"]["show_name"] else role.capitalize()
+                if not user["privacy"]["attach_gps"]:
+                    b.pop("gps", None)
+                if action == "team":
+                    return self.team(user, cid, b, now)
+                if action == "privacy":
+                    c = cfg_of(cid)
+                    pv = dict(course_privacy(cid))
+                    if b.get("tech_sees") in ("all", "assigned"):
+                        pv["tech_sees"] = b["tech_sees"]
+                    c["privacy"] = pv
+                    put(cid, "config", "course", c)
+                    CX.commit()
+                    return self.send(200, pv)
+                if action == "irrigation_csv":
+                    return self.send(200, do_irrigation_csv(cid, b.get("rows") or [], bool(b.get("commit")), bool(b.get("replace")), who))
                 if action == "asset":
                     a = get(cid, "asset", b["id"]) if b.get("id") else None
                     if a is None:
@@ -834,13 +1155,111 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": str(e)})
 
 
+def _account(self, user, what, b, now):
+    uid = user["id"]
+    if what == "password":
+        if not A.check_pw(b.get("current") or "", user["pw"]):
+            return self.send(400, {"error": "Current password is wrong"})
+        try:
+            A.set_password(CX, uid, b.get("new") or "")
+        except ValueError as e:
+            return self.send(400, {"error": str(e)})
+        A.end_all_sessions(CX, uid, keep=self.token())  # other devices must sign in again
+        CX.commit()
+        return self.send(200, {"ok": True})
+    if what == "profile":
+        name = (b.get("name") or "").strip()[:60]
+        if not name:
+            return self.send(400, {"error": "Name can't be empty"})
+        CX.execute("update users set name=? where id=?", (name, uid))
+        CX.commit()
+        return self.send(200, {"ok": True})
+    if what == "privacy":
+        pv = A.set_privacy(CX, uid, b)
+        CX.commit()
+        return self.send(200, pv)
+    if what == "signout_all":
+        A.end_all_sessions(CX, uid, keep=self.token())
+        CX.commit()
+        return self.send(200, {"ok": True})
+    if what == "courses":  # add a course from the directory to my account
+        cid = b.get("course_id")
+        if not CX.execute("select 1 from courses where id=?", (cid,)).fetchone():
+            return self.send(404, {"error": "No such course"})
+        if A.role_in(CX, uid, cid):
+            return self.send(200, {"ok": True})
+        if A.superintendents(CX, cid):
+            return self.send(403, {"error": "This course already has a superintendent on Fairway. Ask them to add you from Account → Team."})
+        A.add_member(CX, uid, cid, "superintendent", now, user["username"])
+        CX.commit()
+        return self.send(200, {"ok": True})
+    if what == "leave":
+        cid = b.get("course_id")
+        if A.role_in(CX, uid, cid) == "superintendent" and A.superintendents(CX, cid) == 1 and len(A.team(CX, cid)) > 1:
+            return self.send(400, {"error": "You're this course's only superintendent. Make someone else superintendent first."})
+        A.remove_member(CX, uid, cid)
+        CX.commit()
+        return self.send(200, {"ok": True})
+    if what == "delete":
+        if not A.check_pw(b.get("password") or "", user["pw"]):
+            return self.send(400, {"error": "Password is wrong"})
+        for m in A.courses_of(CX, uid):
+            if m["role"] == "superintendent" and A.superintendents(CX, m["course_id"]) == 1 and len(A.team(CX, m["course_id"])) > 1:
+                return self.send(400, {"error": "You're the only superintendent of a course with a team. Hand it over first (Account → Team)."})
+        A.delete_user(CX, uid)
+        CX.commit()
+        return self.send(200, {"ok": True}, cookie="")
+    return self.send(404, {"error": "unknown account action"})
+
+
+def _team(self, user, cid, b, now):
+    op = b.get("op")
+    if op == "add":  # an existing account by username, or a new login made here for a technician
+        role = b.get("role") or "technician"
+        if b.get("new_password"):
+            try:
+                nu = A.create_user(CX, (b.get("username") or "").strip(), b["new_password"], b.get("name") or "", now)
+            except ValueError as e:
+                return self.send(400, {"error": str(e)})
+        else:
+            nu = A.user_by_name(CX, (b.get("username") or "").strip())
+            if not nu:
+                return self.send(404, {"error": "No account with that username. Fill in a password to create one."})
+        try:
+            A.add_member(CX, nu["id"], cid, role, now, user["username"])
+        except ValueError as e:
+            return self.send(400, {"error": str(e)})
+    elif op in ("remove", "role"):
+        target = b.get("user_id")
+        cur = A.role_in(CX, target, cid)
+        if cur is None:
+            return self.send(404, {"error": "Not on this team"})
+        if cur == "superintendent" and A.superintendents(CX, cid) == 1 and (op == "remove" or b.get("role") != "superintendent"):
+            return self.send(400, {"error": "A course needs at least one superintendent"})
+        if op == "remove":
+            A.remove_member(CX, target, cid)
+        else:
+            A.add_member(CX, target, cid, b.get("role"), now, user["username"])
+    else:
+        return self.send(400, {"error": "unknown team action"})
+    CX.commit()
+    return self.send(200, {"team": A.team(CX, cid)})
+
+
+H.account = _account
+H.team = _team
+
+
 def main():
     global CX
     os.makedirs(os.path.dirname(DB), exist_ok=True)
     fresh = not os.path.exists(DB)
     CX = conn()
-    if fresh or "--reset" in sys.argv or not CX.execute("select count(*) from courses").fetchone()[0]:
+    if fresh or "--reset" in sys.argv or not CX.execute("select count(*) from docs where course='um'").fetchone()[0]:
         seed_all()
+    else:
+        seed_directory()
+    ensure_demo_accounts()
     try:
         srv = ThreadingHTTPServer((HOST, PORT), H)
     except OSError:

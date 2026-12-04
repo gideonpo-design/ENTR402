@@ -169,3 +169,24 @@ body.tech #mapReport,body.tech #editBtn,body.tech #addBtn,body.tech #reset{displ
   header{gap:8px}header .search{flex:0 1 220px}#nav button{padding-left:7px;padding-right:7px}
   .hdr-right .b-adv{display:none}
 }
+
+/* ---------- accounts ---------- */
+#auth{position:fixed;inset:0;z-index:6000;background:linear-gradient(160deg,#0f2a1e 0%,#1d4733 60%,#2c6a4a 100%);display:grid;place-items:center;padding:16px}
+.authbox{background:#fff;color:var(--ink);border-radius:14px;padding:26px;width:min(400px,100%);box-shadow:0 20px 60px #0006}
+.authbox .logo.big{font-size:26px;justify-content:center;margin-bottom:6px}.authbox>.note{text-align:center;margin:0 0 14px}
+.authbox .tabs{display:flex;gap:6px;margin-bottom:12px}.authbox .tabs button{flex:1}.authbox .tabs button.on{background:#0f2a1e;color:#fff}
+.authbox form{display:grid;gap:10px}.authbox label{display:grid;gap:4px;font-size:13px;font-weight:600}.authbox input{font-size:16px;padding:10px}
+.authbox .err,#account .err{color:#c23b2b;font-weight:600;margin:10px 0 0}
+.mycourses{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:18px auto 4px;max-width:720px;text-align:left}
+.mycourses button{display:block;text-align:left;padding:12px 14px;border-radius:10px;background:#ffffff14;border:1px solid #ffffff33;color:#fff;cursor:pointer}
+.mycourses button:hover{background:#ffffff26}.mycourses b{display:block;font-size:15px}.mycourses small{color:#cfe3d7}
+#account{position:absolute;inset:56px 0 0 0;z-index:3500;background:var(--bg,#f3f5f2);overflow:auto;padding:22px}
+#account .wrap{max-width:860px;margin:auto;display:grid;gap:14px}
+#account .card{background:#fff;border:1px solid #dfe5df;border-radius:12px;padding:16px}
+#account h2{margin:0 0 4px}#account h3{margin:0 0 8px;font-size:16px}
+#account form{display:grid;gap:8px;max-width:420px}#account label{display:grid;gap:3px;font-size:13px;font-weight:600}
+#account .tog{display:flex;gap:10px;align-items:flex-start;font-weight:400;font-size:14px;max-width:none}#account .tog input{margin-top:3px}
+#account table{width:100%;border-collapse:collapse;font-size:14px}#account td,#account th{padding:6px 4px;border-bottom:1px solid #eef1ee;text-align:left}
+#account .danger{border-color:#f1c9c2}#account .danger button{background:#c23b2b;color:#fff;border-color:#c23b2b}
+body.tech #mapUpload{display:none}
+#upPanel .feat-ok{color:#2f8a52}#upPanel .errs{max-height:180px;overflow:auto;font-size:13px;background:#fff6f4;border:1px solid #f1c9c2;border-radius:8px;padding:6px 10px}

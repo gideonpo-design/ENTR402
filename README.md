@@ -10,16 +10,26 @@ python3 server.py --reset
 ```
 On the Mac copy: `cd ~/Downloads/"ENTR402 Irrigation Project"/fairway && git pull && python3 server.py --reset`.
 
-Open http://127.0.0.1:8640. Needs only macOS's built-in Python 3.9+, no installs. `--reset` reseeds the demo; the **Reset demo** button does the same in the app.
+Open http://127.0.0.1:8640 and sign in. Needs only macOS's built-in Python 3.9+, no installs. `--reset` puts the U-M demo back to its seeded scenario; the **Reset demo** button (U-M superintendents only) does the same in the app. Neither touches accounts or other courses.
+
+**Demo logins** (made on first start; a password you change is kept):
+
+| Username | Password | Can open |
+|---|---|---|
+| `umich` | `GoBlue-Fairway26` | U-M Golf Course (the full demo), as superintendent |
+| `umtech` | `GoBlue-Tech26` | U-M, as technician (the phone view) |
+| `huronhills` | `HuronHills-2026` | Huron Hills **and** U-M, as superintendent of both |
+
+Anyone can *Create account*; a new account sees no course until it adds one (see Accounts below).
 Network is needed only for the Leaflet library, the Esri aerial tiles and the live Open-Meteo card. Without it the map falls back to a plain schematic. Settings: see `.env.example` (export the variables; none are required).
 
 The supplied U-M drawings are **not in the repo**. Copy them into `private/` (`um-irrigation-asbuilt-1992.jpg`, `um-irrigation-clute-1995.jpg`) to use the Drawings overlay.
 
-Tests: `python3 -m unittest tests.test_engine` (23 tests: Hold at 94% even with positive ET, stale probe gives Check, missing irrigation history is not treated as zero, forecast rain vs observed rain, rain credited once, missing rate gives Check, shared-zone gallons, overnight/DST windows, pump and window constraints, tee-time coverage, slope/low-spot runoff, 10-min minimum cycle, VIH gallons, 18 OSM holes, every head traces to the flow meter, pressure-flow correction).
+Tests: `python3 -m unittest discover tests` (28 tests. Accounts: passwords hashed, weak passwords refused, sessions stored hashed, lockout, per-course access. Engine: Hold at 94% even with positive ET, stale probe gives Check, missing irrigation history is not treated as zero, forecast rain vs observed rain, rain credited once, missing rate gives Check, shared-zone gallons, overnight/DST windows, pump and window constraints, tee-time coverage, slope/low-spot runoff, 10-min minimum cycle, VIH gallons, 18 OSM holes, every head traces to the flow meter, pressure-flow correction).
 
 ## 90-second demo
 
-1. **Search**: type "Michigan" → open **University of Michigan Golf Course** (or click *Open U-M demo*). Note the purple *Demo scenario* badge: simulated summer data, 15 Jul 2026.
+1. **Sign in** as `umich` → the U-M course opens (the logo always goes back to your course list). Note the purple *Demo scenario* badge: simulated summer data, 15 Jul 2026.
 2. **Hole 7** (left grid) → the map flies to the real hole 7 → Green 7 is **Water**: a fresh probe reads 38% stored vs a 60% trigger. Open it to see the stored-water chart (trigger/refill lines, tonight's projected refill, hover for each day), the daily water budget bars, net vs gross (efficiency applied once), runtime = 60 × gross ÷ in/hr, cycle/soak, gallons by both methods, proposed window.
 3. **Hole 9** → Fairway 9 left is **Hold for rain**: below trigger, but 0.40 in forecast at 70% covers the deficit. Forecast rain is never credited to stored water.
    Fairway 9 left is on a real 9.4% slope (USGS 3DEP), so its cycles are halved.
@@ -33,23 +43,41 @@ Tests: `python3 -m unittest tests.test_engine` (23 tests: Hold at 94% even with 
 11. **Map → Drawings**: overlay of the supplied 1992 as-built. Click a feature on the drawing, then the aerial, ×3 or more → affine fit with RMS error and independent check points; *Save alignment*.
 12. **Field** (phone width): find `7-3` or `IV-07` → upstream shutoff, last repair, service log; catch-can calibration → new in/hr → recalculates.
 13. **Work orders (superintendent → technician)**: on the map press **⚠ Report problem** and tap the exact spot, or tap a head, valve or pipe (or use *Report a problem* in any item's drawer, or *Create work order* on an alert). Drag the pin if needed, choose the item, write a note, set priority and assign it. Three open orders are seeded from the scenario (WO-101 high flow at head 10-29, WO-102 off-cycle leak on ML-12, WO-103 head 7-3 arc).
-14. **Technician on a phone**: open `/?role=tech` (or press the role button in the header). The phone shows the work-order queue; tap one for the pin on the aerial, the superintendent's note, the item's model/nozzle/arc/station, the gate valve to shut off first, and walking directions in Google or Apple Maps. *Start work → Fixed* (with what was done, a photo and optional GPS) writes into the item's service record and turns it back to ok; the superintendent then closes it.
+14. **Technician on a phone**: sign in as `umtech` (a superintendent can press the role button for a *Technician preview*). The phone shows the work-order queue; tap one for the pin on the aerial, the superintendent's note, the item's model/nozzle/arc/station, the gate valve to shut off first, and walking directions in Google or Apple Maps. *Start work → Fixed* (with what was done, a photo and optional GPS) writes into the item's service record and turns it back to ok; the superintendent then closes it.
+
+15. **Another course, your own irrigation map**: sign out, sign in as `huronhills` → pick **Huron Hills** (real 18 holes from OpenStreetMap, no irrigation yet) → **⬆ Upload CSV** on the map → choose `samples/irrigation_sample_huron_hills.csv` (a *simulated* layout for holes 1–3). Every row is checked first and shown in orange; *Add to the map* saves it: 24 heads in 6 new zones, gate valves, satellites, laterals and a mainline. Click a zone to see its heads.
+
+## Accounts, courses and privacy
+
+- **Sign in** with a username and password. Passwords are stored only as salted PBKDF2-SHA256 hashes; a sign-in is a random token in an HttpOnly, SameSite=Strict cookie (the database keeps only its hash) and lasts 14 days. 5 wrong passwords lock the account for 10 minutes.
+- **Courses are private.** Every request for a course's map, work orders, photos or readings is checked on the server against its team. Search shows only course names.
+- **Several courses per person.** On the start page, search for a course and add it: if nobody manages it on Fairway yet, you become its superintendent. If it already has one, they add you from **Account → Team** (by username, or by making a login for a new technician there). *Set up a new property* makes a course that isn't listed, with you as its superintendent.
+- **Roles.** A superintendent has full access and manages the team. A technician sees the map and work orders, updates orders, logs service and meter readings, and cannot change plans, settings, the map or the team.
+- **Account page** (👤 in the header): name, password (other devices are signed out), *sign out of all other devices*, leave a course, delete the account. Privacy settings: show my name on updates (or only my role); attach my phone's location to updates (off = never stored). Per course: technicians see every order or only the ones assigned to them.
+
+## Uploading your irrigation map
+
+On the map, superintendents get **⬆ Upload CSV**. One row per head, valve, controller, meter or sensor, with `lat`/`lng` in decimal degrees (GPS survey, traced as-builts, or a central-control export). Pipes and wires are several rows sharing a `line_id`, in `seq` order. Columns: `id, kind, lat, lng, zone, zone_kind, label, line_id, seq, manufacturer, model, arc, radius_ft, rated_gpm, rated_psi, diameter_in, station, controller, upstream, notes` (only `kind`, `lat`, `lng` are required). Kinds: rotor/head, spray, isolation_valve/valve, main_valve, quick_coupler, controller/satellite, pump, backflow, water_source, flow_meter, pressure_sensor, soil_sensor, weather_station, mainline, lateral, comm_cable, control_wire, power_120v. A new `zone` id creates the zone (type from `zone_kind`, else guessed from where its heads sit; agronomy defaults for that type; outline drawn around its heads). Rows more than 4 km from the course, unknown kinds, repeated ids and one-point pipes are rejected by row; nothing is saved until every row passes. Uploaded items are marked *uploaded — field-verify*. Template: `samples/irrigation_template.csv`.
+
+## The other courses
+
+The 14 searchable courses besides U-M show their real routing: holes 1–18 (with greens, tees, fairways where mapped) from OpenStreetMap, picked from each course's own OSM outline (`geo/<id>_osm.json`, ODbL). Multi-course sites are separated by their OSM tags: Bethpage *Black*, Pinehurst *#2*, Sawgrass *Stadium*, Whistling Straits (the lakeside route), Augusta's 18 (not the par-3 course), Torrey *South*, Oakland Hills *South*. Huron Hills has holes but no green/tee polygons in OSM, so those are drawn as small estimates and labelled so. Rebuild: download each course's area from the OSM API to a folder, then `python3 tools_osm_courses.py <folder>`. No irrigation data exists for these courses until their superintendent uploads it.
 
 ## Technicians' phones
 
-There are no logins yet: the role button only changes the screens shown, so this is not access control. For phones on the same Wi-Fi as the computer running Fairway:
+For phones on the same Wi-Fi as the computer running Fairway:
 
 ```
 FAIRWAY_HOST=0.0.0.0 python3 server.py
 ```
 
-Then open `http://<computer's IP>:8640/?role=tech` on the phone (find the IP in System Settings → Wi-Fi → Details). A link to one job: `/?role=tech&wo=WO-101`. The *Directions* buttons work over plain http. The live "you are here" dot uses the phone's GPS, which browsers only allow over https, so for that the app needs to be hosted with a certificate. Before real use, add sign-in and per-technician accounts.
+Then open `http://<computer's IP>:8640` on the phone (find the IP in System Settings → Wi-Fi → Details) and sign in as the technician. A link to one job: `/?wo=WO-101`. The *Directions* buttons work over plain http. The live "you are here" dot uses the phone's GPS, which browsers only allow over https, so for that the app needs to be hosted with a certificate; set `FAIRWAY_HTTPS=1` there so the sign-in cookie is marked Secure. Over plain http on shared Wi-Fi, passwords travel unencrypted: fine for a class demo, not for real use.
 
 ## What is live vs pending
 
 | Area | State |
 |---|---|
-| Search, persistence (SQLite), engine, scheduler, imports, map editing/add/snap, GeoJSON export/import, overlay GCP alignment, service & calibration | **Working** |
+| Search, persistence (SQLite), engine, scheduler, imports, map editing/add/snap, GeoJSON export/import, overlay GCP alignment, service & calibration, accounts & course teams, irrigation CSV upload | **Working** |
 | Basemap | Esri World Imagery (attributed). Google Maps JS needs `GOOGLE_MAPS_API_KEY`; not wired yet. |
 | Weather | Scenario = simulated station. Sensors tab pulls **live Open-Meteo** for Ann Arbor (display only). |
 | Hole placement | **Real**: OpenStreetMap routing for holes 1–18 plus green, tee, fairway and bunker polygons (`geo/um_osm.json`, ODbL, rebuilt by `tools_osm.py`). Check against the scorecard. |
@@ -59,7 +87,7 @@ Then open `http://<computer's IP>:8640/?role=tech` on the phone (find the IP in 
 
 ## Privacy
 
-`private/` (the supplied U-M drawings and field photos) and `data/` are in `.gitignore`. They are served only from 127.0.0.1. Do not deploy them publicly.
+`private/` (the supplied U-M drawings and field photos) and `data/` (the database, including accounts) are in `.gitignore`. Field photos are served only to signed-in team members. Do not deploy the drawings publicly. See *Accounts, courses and privacy* above for what the app itself protects.
 
 ## Methods
 
