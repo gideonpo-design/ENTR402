@@ -544,7 +544,7 @@ function lineChart(o) {
     ${o.table ? `<details class="ctable"><summary>Table view</summary>${o.table}</details>` : ''}</figure>`;
 }
 document.addEventListener('mousemove', e => {
-  const svg = e.target.closest && e.target.closest('svg[data-chart]'); document.querySelectorAll('.ctip').forEach(t => { if (!svg || !svg.parentNode.contains(t)) t.hidden = true; });
+  const svg = e.target.closest && e.target.closest('svg[data-chart]'); document.querySelectorAll('.ctip:not(.gtip)').forEach(t => { if (!svg || !svg.parentNode.contains(t)) t.hidden = true; });
   if (!svg) return; const c = CHARTS[svg.dataset.chart]; if (!c) return;
   const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * c.W;
   if (px < c.m.l || px > c.W - c.m.r) return;
@@ -569,38 +569,6 @@ function renderView() {
   if (!B) return;
   if (view === 'map') setTimeout(() => map.invalidateSize(), 20);
   ({plan:renderPlan, cal:renderCal, sensors:renderSensors, hyd:renderHyd, wo:renderWO, alerts:renderAlerts, imports:renderImports, field:renderField, about:renderAbout}[view] || (()=>{}))();
-}
-function renderPlan() {
-  const p = B.plan, u = B.usage, w0 = new Date(p.window.start).getTime(), span = p.window.minutes * 60000;
-  const pct = t => Math.max(0, Math.min(100, (new Date(t).getTime() - w0) / span * 100));
-  const hrs = []; for (let m = 0; m <= p.window.minutes; m += 60) hrs.push(`<span style="left:${m/p.window.minutes*100}%">${fmtT(new Date(w0 + m*60000).toISOString())}</span>`);
-  const bk = p.blackouts.map(b => `<div class="bk" style="left:${pct(b.start)}%;width:${pct(b.end)-pct(b.start)}%" title="${esc(b.reason)}"></div>`).join('');
-  const zmap = Object.fromEntries(B.zones.map(z => [z.id, z]));
-  const base = Object.fromEntries(u.baseline_rows.map(r => [r.zone_id, r]));
-  const v = $('#v-plan');
-  v.innerHTML = `<div class="row"><div class="grow"><h1>Watering plan · night of ${p.date}</h1><div class="sub">Allowed ${fmtT(p.window.start)}–${fmtT(p.window.end)} (${p.tz}) · pump ${p.pump_gpm} GPM, ≤${B.config.max_concurrent} concurrent zones${B.config.pump_note?' · '+esc(B.config.pump_note):''}</div></div>
-     <button id="exp">Export CSV</button><button class="pri" id="apr">${p.approved?'Re-approve':'Approve plan'}</button></div>
-   ${p.approved?`<div class="card" style="margin:10px 0">Approved by ${esc(p.approved.who)} ${fmtD(p.approved.at)} — ${esc(p.approved.note)}</div>`:''}
-   ${p.status==='needs_confirmation'?`<div class="warn" style="margin:10px 0"><b>Tee-time coverage missing</b> for ${p.missing_tee_coverage.join(', ')}. Start times are provisional until you confirm. <button class="sm" id="cov">Confirm no play / coverage complete</button></div>`:''}
-   <div class="grid3" style="margin:12px 0"><div class="card"><div class="sub">Projected gallons (scheduled)</div><div class="big">${num(u.scheduled_gallons)}</div><div class="note">of ${num(u.course)} recommended · ${u.unknown_zones.length} unknown volumes</div></div>
-     <div class="card"><div class="sub">Peak planned GPM / pump</div><div class="big">${p.peak_gpm} / ${p.pump_gpm}</div><div class="note">${p.peak_utilization_pct}% peak · ${p.utilization_pct}% of window capacity</div></div>
-     <div class="card"><div class="sub">vs existing Program A (baseline)</div><div class="big">${u.projected_savings!=null?num(u.projected_savings):'Unknown'}</div><div class="note">Projected savings, gal · baseline ${num(u.baseline_gallons)} · logged last night ${num(u.logged_prev_night)} · metered ${num(u.metered_prev_night)}</div></div></div>
-   ${pumpChart(p)}
-   <div class="gantt"><div class="hdr">${hrs.join('')}</div>
-     ${p.placements.map(pl => `<div class="ln"><b>${pl.zone_id}</b><div class="tr">${bk}${pl.cycles.map(c=>`<div class="cy" style="left:${pct(c.start)}%;width:${pct(c.end)-pct(c.start)}%" title="${fmtT(c.start)}–${fmtT(c.end)}"></div>`).join('')}</div></div>`).join('')}
-     ${p.unscheduled.map(x => `<div class="ln"><b style="color:var(--bad)">${x.zone_id}</b><div class="tr">${bk}<span class="badge Unscheduled" style="position:absolute;left:8px;top:2px">Unscheduled — ${esc(x.constraint)}</span></div></div>`).join('')}
-   </div>
-   <div class="note" style="margin:6px 0">Hatched = blocked: ${p.blackouts.map(b=>`${esc(b.reason)} (${fmtT(b.start)}–${fmtT(b.end)})`).join(' · ')}</div>
-   <h3 style="margin-top:16px">Existing program vs proposed</h3>
-   <table><tr><th>Zone</th><th>Existing</th><th>Proposed</th><th>Depth existing → proposed</th><th>Gallons existing → proposed</th><th>Conflict</th></tr>
-   ${B.recs.filter(r => r.action==='Water' || base[r.zone_id]).sort((a,b)=>a.action.localeCompare(b.action)).slice(0,80).map(r => { const b = base[r.zone_id]||{}; const pl = p.placements.find(x=>x.zone_id===r.zone_id); const un = p.unscheduled.find(x=>x.zone_id===r.zone_id);
-     const bStart = b.start ? new Date(p.date+'T'+b.start+':00-04:00') : null; const conflict = bStart && p.blackouts.some(x => new Date(x.start) <= bStart && bStart < new Date(x.end));
-     return `<tr><td>${r.zone_id} <span class="badge ${r.action}">${r.action}</span></td><td>${b.start||'—'} · ${b.minutes??'—'} min</td><td>${pl?fmtT(pl.cycles[0].start)+' · '+r.runtime_min+' min ('+pl.cycles.length+' cycles)':un?'<span class="badge Unscheduled">Unscheduled</span>':r.action==='Water'?'—':'Hold — 0'}</td>
-     <td>${b.depth_in??'?'} → ${r.action==='Water'?r.gross_in:0} in</td><td>${num(b.gallons)} → ${r.action==='Water'?num(r.gallons):0}</td><td>${conflict?'<span class="badge Unscheduled">Existing start overlaps play</span>':''}</td></tr>`; }).join('')}</table>
-   <h3 style="margin-top:16px">Gallons by hole (shared zones split by area share — no double counting)</h3><div>${Object.entries(u.by_hole).map(([h,g])=>`<span class="chip">Hole ${h}: ${num(g)}</span>`).join('')} <span class="chip"><b>Σ holes ${num(Object.values(u.by_hole).reduce((a,b)=>a+b,0))}</b></span> ${u.by_zone.PG?`<span class="chip">PG (no hole): ${num(u.by_zone.PG)}</span>`:''} <span class="chip"><b>Course ${num(u.course)}</b></span></div>`;
-  $('#apr').onclick = async () => { await api(`/api/course/${COURSE}/approve`, {date:p.date, plan:p.placements}); toast('Plan approved for review/export — no equipment command issued'); reload('Plan approved'); };
-  $('#exp').onclick = () => { const rows = [['zone','cycle','start','end','gpm']]; p.placements.forEach(pl => pl.cycles.forEach((c,i) => rows.push([pl.zone_id, i+1, c.start, c.end, pl.gpm]))); p.unscheduled.forEach(x => rows.push([x.zone_id,'UNSCHEDULED',x.constraint,'',''])); dl(`fairway-plan-${p.date}.csv`, rows.map(r=>r.map(x=>`"${String(x).replace(/"/g,'""')}"`).join(',')).join('\n')); };
-  const cv = $('#cov'); if (cv) cv.onclick = async () => { await api(`/api/course/${COURSE}/coverage`, {date:p.date}); reload('Coverage confirmed'); };
 }
 function pumpChart(p) { // planned GPM through the night vs pump limit, blocked windows hatched
   const t0 = new Date(p.window.start).getTime(), t1 = new Date(p.window.end).getTime(), step = 5 * 60000, pts = [];
@@ -633,26 +601,6 @@ function flowCharts() { // telemetry vs controller intent, alert windows marked
   return `<div class="card" style="margin:10px 0">${flow}${psi}<div class="note">Shaded: red = flow with no zone scheduled (after the ${HYD().drain_down_min}-min drain-down allowance); amber = measured differs from intent by more than ${HYD().flow_tolerance_pct}%. Limits are set on the Hydraulics tab. Simulated telemetry.</div></div>`;
 }
 const dl = (name, text) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type:'text/csv'})); a.download = name; a.click(); };
-let calMode = 'week';
-function renderCal() {
-  const center = new Date(B.date + 'T12:00:00'); const days = calMode==='day'?1:calMode==='week'?7:35;
-  const start = new Date(center); if (calMode==='week') start.setDate(center.getDate()-3); if (calMode==='month') { start.setDate(1); start.setDate(1 - start.getDay()); }
-  const cells = [];
-  for (let i = 0; i < days; i++) { const d = new Date(start); d.setDate(start.getDate()+i); const ds = d.toISOString().slice(0,10);
-    const wo = B.weather.find(w => w.date===ds && w.kind==='observed'), wf = B.weather.find(w => w.date===ds && w.kind==='forecast');
-    const ev = B.events.filter(e => e.date===ds); const irr = ev.filter(e=>e.type==='irrigation'); const gal = irr.reduce((s,e)=>s+(e.gpm||0)*(e.minutes||0),0);
-    const man = ev.filter(e => e.source==='manual'); const ovr = B.overrides.filter(o => o.date===ds);
-    const counts = ds===B.date ? ['Water','Hold','Check'].map(a=>`<span class="badge ${a}">${B.recs.filter(r=>r.action===a).length} ${a}</span>`).join(' ') : '';
-    cells.push(`<div class="d ${ds===B.date?'today':''}"><h4>${d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})}</h4>
-      ${wo?`<div class="ev" style="background:#eef6ff">Obs ET₀ ${wo.et0}″ · rain ${wo.rain_in}″</div>`:''}${wf?`<div class="ev" style="background:#f4efff">Fcst rain ${wf.rain_in}″ @${Math.round(wf.prob*100)}% (timing only)</div>`:''}
-      ${irr.length?`<div class="ev" style="background:#e3eefc">Actual: ${irr.length} runs · ${num(gal)} gal (logged)</div>`:''}${man.map(m=>`<div class="ev" style="background:#fff3d6">Manual ${m.type} ${m.inches??m.gross_in??''}</div>`).join('')}
-      ${ovr.length?`<div class="ev" style="background:#fdf0d8">${ovr.length} override(s)</div>`:''}${counts}
-      ${ds===B.date?`<div class="ev" style="background:#e2f3e8">Proposed ${B.plan.placements.length} zones · ${num(B.usage.scheduled_gallons)} gal${B.plan.approved?' · approved':''}</div><div class="ev">Existing Program A ${num(B.usage.baseline_gallons)} gal</div>`:''}
-      ${!wo&&!wf&&!irr.length?'<div class="note">No data</div>':''}</div>`); }
-  $('#v-cal').innerHTML = `<div class="row"><h1 class="grow">Calendar</h1>${['day','week','month'].map(m=>`<button class="${calMode===m?'on':''}" data-m="${m}">${m}</button>`).join('')}</div>
-   <p class="note">Observed vs forecast are kept separate; actual runs are controller logs (simulated). Click a day’s Today cell for the plan.</p><div class="cal" style="${calMode==='day'?'grid-template-columns:1fr':''}">${cells.join('')}</div>`;
-  $('#v-cal').onclick = e => { const m = e.target.closest('[data-m]'); if (m) { calMode = m.dataset.m; renderCal(); } };
-}
 const spark = (vals) => { if (!vals?.length) return ''; const mn = Math.min(...vals), mx = Math.max(...vals), w = 80, h = 22;
   return `<svg class="spark" width="${w}" height="${h}"><polyline fill="none" stroke="#2f8a52" stroke-width="2" points="${vals.map((v,i)=>`${i/(vals.length-1)*w},${h-2-(mx===mn?h/2:(v-mn)/(mx-mn)*(h-4))}`).join(' ')}"/></svg>`; };
 function renderSensors() {
