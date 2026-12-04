@@ -8,6 +8,7 @@ button:hover{border-color:#b9c6bd}button.pri{background:var(--acc);border-color:
 button.sm{padding:3px 8px;font-size:12px}button.on{background:var(--acc2);border-color:var(--acc);color:var(--acc);font-weight:600}
 input,select,textarea{border:1px solid var(--line);border-radius:8px;padding:6px 9px;background:#fff;color:var(--ink);min-width:0}
 header{height:56px;display:flex;align-items:center;gap:14px;padding:0 14px;background:#0f2a1e;color:#fff}
+button.logo{background:none;border:0;color:inherit;padding:0;cursor:pointer;font-family:inherit}
 .logo{font-weight:800;font-size:19px;letter-spacing:.2px;display:flex;align-items:center;gap:8px;white-space:nowrap}
 .logo i{width:22px;height:22px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#7fe0a6,#1f8a52);display:inline-block}
 .search{position:relative;flex:0 1 380px}.search input{width:100%;background:#1b3a2b;border-color:#2e5642;color:#fff}

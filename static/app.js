@@ -24,6 +24,9 @@ async function search(inp, box) {
 for (const [i,b] of [['#q','#res'],['#q2','#res2']]) { $(i).addEventListener('input', () => search($(i), $(b))); $(i).addEventListener('focus', () => search($(i), $(b))); }
 document.addEventListener('click', e => { if (!e.target.closest('.search')) $$('.results').forEach(r => r.hidden = true); });
 $('#demo').onclick = () => openCourse('um');
+// the logo always leads back to the start page, whichever role or property is open
+const goHome = () => { $('#splash').hidden = false; $$('.results').forEach(r => r.hidden = true); $('#q2').value = ''; };
+$('#home').onclick = goHome;
 async function newProperty(q) {
   const name = prompt('Course name', q || ''); if (!name) return;
   const city = prompt('City, State', '') || '';
@@ -34,8 +37,13 @@ async function newProperty(q) {
 
 /* ---------------- load ---------------- */
 async function openCourse(id, cause) {
-  COURSE = id; $('#splash').hidden = true;
-  B = await api(`/api/course/${id}/bundle` + (DATE ? `?date=${DATE}` : '') + (cause ? (DATE?'&':'?') + 'cause=' + encodeURIComponent(cause) : ''));
+  $('#splash').hidden = true;
+  let nb;
+  try { nb = await api(`/api/course/${id}/bundle` + (DATE ? `?date=${DATE}` : '') + (cause ? (DATE?'&':'?') + 'cause=' + encodeURIComponent(cause) : '')); }
+  catch (e) { toast('Could not open that property: ' + e.message); if (!B) goHome(); return; }
+  if (id !== COURSE) { DATE = null; if (map) closeDrawer(); else sel = {};
+    if (COURSE) { view = 'map'; document.querySelectorAll('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v === 'map')); } }
+  COURSE = id; B = nb;
   DATE = B.date;
   const sc = B.config.scenario;
   $('#scenBadge').innerHTML = sc ? `<span class="badge b-sim" title="${esc(sc.label)}">Demo scenario · ${B.date}</span>` : `<span class="badge b-live">${B.date}</span>`;
