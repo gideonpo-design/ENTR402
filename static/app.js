@@ -607,18 +607,73 @@ function renderSensors() {
   const now = new Date(B.now);
   const rows = B.readings.map(r => { const age = (now - new Date(r.ts))/3.6e6; const st = age > 12 ? 'stale' : 'fresh';
     return `<tr><td><b>${r.id}</b></td><td>${r.zone_id}</td><td>${fmtD(r.ts)} <span class="note">(${age.toFixed(0)} h)</span></td><td><span class="badge ${st==='fresh'?'Hold':'Check'}">${st}</span></td><td>${(r.vwc*100).toFixed(1)}% @ ${r.depth_in} in</td><td>${spark(r.trend)}</td><td>${r.battery_pct}%</td><td>${r.calibrated?'site-calibrated':'uncalibrated'}</td><td><span class="badge b-sim">${r.label}</span></td></tr>`; }).join('');
-  const wx = B.weather.filter(w => w.kind==='observed');
+  const wx = B.weather.filter(w => w.kind==='observed' || w.kind==='sample');
   const zs = B.zones.filter(z => z.slope_source && z.slope_source !== 'manual');
   $('#v-sensors').innerHTML = `<h1>Weather, soil & terrain</h1><p class="note">Precedence: fresh, quality-checked local data → identified provider fallback. Unknown is a real state.</p>
    <div class="grid2"><div class="card"><h3>Soil moisture probes</h3><table><tr><th>Device</th><th>Zone</th><th>Last seen</th><th>State</th><th>VWC</th><th>Trend</th><th>Battery</th><th>Calibration</th><th></th></tr>${rows}</table>
      <p class="note">CSV ingestion fields: timestamp, units, device, zone, depth, calibration, quality. Handheld surveys: log from any zone drawer.</p></div>
-    <div class="card"><h3>On-site station <span class="badge b-sim">simulated</span></h3><table><tr><th>Date</th><th>ET₀</th><th>Rain</th><th>T max</th><th>RH min</th><th>Wind</th><th>Solar</th></tr>${wx.map(w=>`<tr><td>${w.date}</td><td>${w.et0}″</td><td>${w.rain_in}″</td><td>${w.temp_max_f}°F</td><td>${w.rh_min}%</td><td>${w.wind_mph} mph</td><td>${w.solar_mj} MJ</td></tr>`).join('')}</table>
+    <div class="card">${wxLinkCard()}<h3 style="margin-top:12px">On-site station records</h3><table><tr><th>Date</th><th>From</th><th>ET₀</th><th>Rain</th><th>T max</th><th>RH min</th><th>Wind</th><th>Solar</th></tr>${wx.map(w=>{ const n = (v,u) => v==null ? '<span class="note">—</span>' : v+u;
+      const src = w.kind==='sample' ? '<span class="badge b-sim">sample · not used</span>' : /cloud/.test(w.label||'') ? '<span class="badge b-live">WeatherLink</span>' : '<span class="badge b-sim">simulated</span>';
+      return `<tr><td>${w.date}</td><td>${src}</td><td>${n(w.et0,'″')}</td><td>${n(w.rain_in,'″')}</td><td>${n(w.temp_max_f,'°F')}</td><td>${n(w.rh_min,'%')}</td><td>${n(w.wind_mph,' mph')}</td><td>${w.solar_wm2!=null?w.solar_wm2+' W/m²':n(w.solar_mj,' MJ')}</td></tr>`; }).join('')}</table>
+     <p class="note">A dash means the station didn't send that value. Fairway then uses the provider or a manual entry for it, never zero.</p>
      <h3 style="margin-top:12px">Live conditions — Ann Arbor <span class="badge b-live">Open-Meteo</span></h3><div id="live" class="note">Loading live provider data… (not used in the demo scenario)</div></div>
     <div class="card"><h3>Terrain & runoff <span class="badge b-live">USGS 3DEP</span></h3>${terrainTable()}
      <p class="note">Source: USGS 3DEP 1 m LiDAR-derived DEM (acquired 2017) via the EPQS point service. Per zone: elevations sampled on a 6–40 m grid inside the zone polygon, a least-squares plane gives mean grade and downhill aspect; <b>low spot</b> = zone ≥3 ft below its 120 m neighbourhood (collects run-on). Values are <b>derived</b>; edits in Settings are marked manual. Cycle depth: ×0.75 above 4%, ×0.5 above 8%, ×0.75 more in a low spot, ×0.85 when precip rate exceeds soil infiltration. Validate thresholds with the superintendent before operational use.</p></div></div>`;
+  wireWxLink();
   fetch('https://api.open-meteo.com/v1/forecast?latitude=42.26&longitude=-83.74&current=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation&daily=et0_fao_evapotranspiration,precipitation_sum&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America%2FDetroit&forecast_days=3')
     .then(r => r.json()).then(j => { $('#live').innerHTML = `Now ${j.current.temperature_2m}°F · RH ${j.current.relative_humidity_2m}% · wind ${j.current.wind_speed_10m} mph · precip ${j.current.precipitation}″<br>ET₀ next 3 d: ${j.daily.et0_fao_evapotranspiration.join(', ')}″ · rain fcst ${j.daily.precipitation_sum.join(', ')}″ <span class="note">(${j.current.time})</span>`; })
     .catch(() => { $('#live').textContent = 'Live provider unreachable — offline. Demo scenario unaffected.'; });
+}
+const WX_LABELS = {temp_f:['Temperature','°F'], rh_pct:['Humidity','%'], wind_mph:['Wind','mph'], rain_day_in:['Rain today','″'], rain_rate_in_hr:['Rain rate','″/h'], et_day_in:['ET today','″'], solar_wm2:['Solar','W/m²'], temp_hi_f:['High today','°F'], temp_lo_f:['Low today','°F']};
+function wxObsHtml(o, sample) {
+  const v = o.values || {}, got = Object.keys(WX_LABELS).filter(k => v[k] != null);
+  return `<div class="note" style="margin:6px 0">Reading at ${o.ts ? fmtD(o.ts) : 'unknown time'}${sample ? ' <span class="badge b-sim">sample data</span>' : ''} · ${o.sensors} sensor block${o.sensors===1?'':'s'}</div>
+   <table><tr><th>Fairway reads</th><th>Value</th><th>Station field</th></tr>${got.map(k => `<tr><td>${WX_LABELS[k][0]}</td><td>${v[k]} ${WX_LABELS[k][1]}</td><td class="note"><code>${esc(o.used[k])}</code></td></tr>`).join('')}</table>
+   ${o.missing && o.missing.length ? `<p class="note">Not sent by this station: <b>${o.missing.map(esc).join(', ')}</b>.${o.missing.includes('ET today') ? ' Fairway keeps using provider ET for the water balance.' : ''}</p>` : ''}`;
+}
+function wxLinkCard() {
+  const L = B.wxlink, sup = ROLE === 'super';
+  const head = `<h3>Weather station cloud link <span class="badge b-adv">no hardware</span></h3>
+   <p class="note">Many stations already upload to their maker's cloud. Fairway can read that cloud directly: nothing to install on the course. Davis stations (Vantage Pro2, Vantage Vue, WeatherLink Live, EnviroMonitor) use <b>WeatherLink</b>.</p>`;
+  if (L) {
+    const sample = L.provider === 'sample', ok = L.status === 'ok';
+    return head + `<div style="border-left:6px solid ${ok ? '#2f8a52' : '#c23b2b'};padding-left:10px">
+      <b>${sample ? 'Sample station (try-out)' : 'WeatherLink · ' + esc(L.station_name || 'station ' + L.station_id)}</b>
+      <span class="badge ${ok ? 'b-live' : 'Check'}">${ok ? 'connected' : 'not reading'}</span>
+      <div class="note">${sample ? 'Sample readings are shown here but never used in watering plans.' : `Station ${esc(L.station_id)} · key ${esc(L.key_hint || '')} · secret stored on the Fairway server only`}<br>
+       Checks every ${L.every_min} min · last good reading ${L.last_sync ? fmtD(L.last_sync) : 'never'}${L.connected_by ? ' · set up by ' + esc(L.connected_by) : ''}</div>
+      ${!ok && L.error ? `<p class="note" style="color:#c23b2b">${esc(L.error)}</p>` : ''}
+      ${L.last_obs ? wxObsHtml(L.last_obs, sample) : ''}
+      ${sup ? `<p><button class="pri" id="wx-sync">Check now</button> <button id="wx-remove">Disconnect</button></p>` : ''}</div>`;
+  }
+  if (!sup) return head + '<p class="note">Not connected. The superintendent can link the course station here.</p>';
+  return head + `<form class="f" id="wxf" autocomplete="off">
+    <label>Service</label><select name="provider"><option value="weatherlink">Davis WeatherLink (v2 API)</option><option value="sample">Try it with sample data</option></select>
+    <div id="wx-cred"><p class="note">On <b>weatherlink.com</b>: Account → <b>Generate v2 key</b>. Copy the API key and API secret below. The secret stays on the Fairway server and is never shown again.</p>
+     <div class="grid2"><div><label>API key</label><input name="api_key" spellcheck="false"></div><div><label>API secret</label><input name="api_secret" type="password" spellcheck="false"></div></div>
+     <label>Station</label><div style="display:flex;gap:6px"><select name="station_id" style="flex:1"><option value="">Press “Find my stations”…</option></select><button type="button" id="wx-find">Find my stations</button></div></div>
+    <p><button type="button" id="wx-test">Test reading</button> <button class="pri">Connect</button></p>
+    <div id="wx-out"></div></form>`;
+}
+function wireWxLink() {
+  const f = $('#wxf');
+  const s = $('#wx-sync'); if (s) s.onclick = async () => { s.disabled = true; try { await api(`/api/course/${COURSE}/wxlink`, {op:'sync'}); toast('New reading saved'); } catch (e) { toast(e.message); } reload('weather link'); };
+  const r = $('#wx-remove'); if (r) r.onclick = async () => { if (!confirm('Disconnect the weather station link? Past readings stay.')) return; await api(`/api/course/${COURSE}/wxlink`, {op:'remove'}); toast('Weather link removed'); reload('weather link'); };
+  if (!f) return;
+  const body = op => { const d = Object.fromEntries(new FormData(f)); const o = f.station_id.selectedOptions[0];
+    return {op, provider: d.provider, api_key: d.api_key, api_secret: d.api_secret, station_id: d.station_id, station_name: o && o.value ? o.dataset.name : null}; };
+  const out = $('#wx-out'), busy = (b, t) => { f.querySelectorAll('button').forEach(x => x.disabled = b); if (t) out.innerHTML = `<p class="note">${t}</p>`; };
+  const fail = e => { busy(false); out.innerHTML = `<p class="note" style="color:#c23b2b">${esc(e.message)}</p>`; };
+  f.provider.onchange = () => { $('#wx-cred').style.display = f.provider.value === 'sample' ? 'none' : ''; out.innerHTML = ''; };
+  $('#wx-find').onclick = async () => { busy(true, 'Asking WeatherLink for your stations…');
+    try { const j = await api(`/api/course/${COURSE}/wxlink`, body('stations')); busy(false);
+      if (!j.stations.length) return out.innerHTML = '<p class="note">This key has no stations. Check the station is registered to the same weatherlink.com account.</p>';
+      f.station_id.innerHTML = j.stations.map(s => `<option value="${esc(String(s.station_id))}" data-name="${esc(s.name)}">${esc(s.name)}${s.city ? ' · ' + esc(s.city) : ''} (${esc(String(s.station_id))})</option>`).join('');
+      out.innerHTML = `<p class="note">Found ${j.stations.length} station${j.stations.length===1?'':'s'}. Pick one, then Test.</p>`; } catch (e) { fail(e); } };
+  $('#wx-test').onclick = async () => { busy(true, 'Reading the station…');
+    try { const j = await api(`/api/course/${COURSE}/wxlink`, body('test')); busy(false); out.innerHTML = wxObsHtml(j.obs, f.provider.value === 'sample') + '<p class="note">Looks right? Press Connect.</p>'; } catch (e) { fail(e); } };
+  f.onsubmit = async ev => { ev.preventDefault(); busy(true, 'Connecting…');
+    try { await api(`/api/course/${COURSE}/wxlink`, body('save')); toast('Weather station linked'); reload('weather link'); } catch (e) { fail(e); } };
 }
 function terrainTable() {
   const zs = B.zones.filter(z => z.terrain).sort((a,b) => b.slope_pct - a.slope_pct);

@@ -27,7 +27,7 @@ Network is needed only for the Leaflet library, the Esri aerial tiles and the li
 
 The supplied U-M drawings are **not in the repo**. Copy them into `private/` (`um-irrigation-asbuilt-1992.jpg`, `um-irrigation-clute-1995.jpg`) to use the Drawings overlay.
 
-Tests: `python3 -m unittest discover tests` (32 tests. Leak check: balanced night, leak inside a zone, mainline leak, low flow with meter noise ignored. Accounts: passwords hashed, weak passwords refused, sessions stored hashed, lockout, per-course access. Engine: Hold at 94% even with positive ET, stale probe gives Check, missing irrigation history is not treated as zero, forecast rain vs observed rain, rain credited once, missing rate gives Check, shared-zone gallons, overnight/DST windows, pump and window constraints, tee-time coverage, slope/low-spot runoff, 10-min minimum cycle, VIH gallons, 18 OSM holes, every head traces to the flow meter, pressure-flow correction).
+Tests: `python3 -m unittest discover tests` (42 tests. Weather link: WeatherLink fields from different station models, mm rain converted, missing ET stays unknown, secret never sent to the browser, sample readings never used for watering, a failed check keeps the link and shows why. Leak check: balanced night, leak inside a zone, mainline leak, low flow with meter noise ignored. Accounts: passwords hashed, weak passwords refused, sessions stored hashed, lockout, per-course access. Engine: Hold at 94% even with positive ET, stale probe gives Check, missing irrigation history is not treated as zero, forecast rain vs observed rain, rain credited once, missing rate gives Check, shared-zone gallons, overnight/DST windows, pump and window constraints, tee-time coverage, slope/low-spot runoff, 10-min minimum cycle, VIH gallons, 18 OSM holes, every head traces to the flow meter, pressure-flow correction).
 
 ## 90-second demo
 
@@ -105,11 +105,22 @@ Colours: deep green `#0c2a1c` (header, text), course green `#1d5a3c`, turf `#8be
 |---|---|
 | Search, persistence (SQLite), engine, scheduler, imports, map editing/add/snap, GeoJSON export/import, overlay GCP alignment, service & calibration, accounts & course teams, irrigation CSV upload | **Working** |
 | Basemap | Esri World Imagery (attributed). Google Maps JS needs `GOOGLE_MAPS_API_KEY`; not wired yet. |
-| Weather | Scenario = simulated station. Sensors tab pulls **live Open-Meteo** for Ann Arbor (display only). |
+| Weather | Scenario = simulated station. Sensors tab pulls **live Open-Meteo** for Ann Arbor (display only). A **cloud weather link** (Davis WeatherLink v2) reads a real station's cloud with no hardware; *Try it with sample data* shows the flow without an account, and those readings are labelled sample and never used. |
 | Hole placement | **Real**: OpenStreetMap routing for holes 1–18 plus green, tee, fairway and bunker polygons (`geo/um_osm.json`, ODbL, rebuilt by `tools_osm.py`). Check against the scorecard. |
 | Heads, pipes, wiring | **Simulated network fitted to the real OSM turf**: fairway zones are the two halves of each real fairway, head rows sit on its measured quarter-lines (337 of 340 fairway heads inside the mapped fairway), and the mainline (holes 1→18, 8″→6″→4″) runs 10 m outside the real right-hand fairway edge and detours around greens, bunkers and the pond (2 m of 7.5 km still clip a bunker). Laterals and the comm cable are daisy-chained. These are still not the as-built routes. Labelled simulated. Equipment types and station naming come from the drawing legend. A true trace needs the original scans/PDFs (not phone photos), GCP registration, then field GPS. |
 | LiDAR / runoff | **Real**: USGS 3DEP 1 m LiDAR DEM (2017) sampled via EPQS. A 40 m grid (`geo/um_dem.json`) plus 1,541 in-zone samples (`geo/um_zone_terrain.json`) give grade, aspect, relief and low spots for all 74 zones; they shorten cycles. Rebuild: `python3 tools_dem.py && python3 tools_terrain.py`. |
 | Controller / telemetry | Simulated. Real data needs controller exports (Toro/Rain Bird CSV) and flow/pressure feeds. Leak check (flow balance) works on whatever readings are loaded. Write-back, acoustic leak localisation (MICRA) and failure prediction are future work. |
+
+## Weather station cloud link (no hardware)
+
+Many on-course weather stations already upload to their maker's cloud. **Sensors → Weather station cloud link** lets the superintendent connect that cloud to Fairway; nothing is installed on the course.
+
+- **Davis WeatherLink** (Vantage Pro2, Vantage Vue, WeatherLink Live, EnviroMonitor): on weatherlink.com go to *Account → Generate v2 key*. Paste the API key and API secret, press *Find my stations*, pick the station, *Test reading*, then *Connect*.
+- Fairway calls `GET api.weatherlink.com/v2/current/{station}` with the key in the URL and the secret in the `X-Api-Secret` header, every 15 minutes and on *Check now*. The fetch runs on the Fairway server; the secret is stored there and never sent back to the browser (the page shows only the last 4 characters of the key).
+- It reads temperature, humidity, wind (10-minute average first), rain today, rain rate, ET today and solar, under whichever field names that station model uses (`weatherlink.py`), and shows which field each value came from. Each day becomes one station record: ET and rain are day-to-date, high temperature and low humidity keep the extreme. A value the station does not send stays unknown (for example ET on stations without a solar sensor), and the water balance then falls back to provider or manual ET.
+- Cloud readings count as **observed station data**, which the engine prefers over provider ET and forecast rain.
+- *Try it with sample data* runs the same steps on a built-in WeatherLink-shaped reply. Those records are tagged `sample` and the engine ignores them.
+- The click-through demo page cannot call WeatherLink (browsers block it), so the link only works in the running app.
 
 ## Privacy
 

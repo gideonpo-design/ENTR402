@@ -20,6 +20,7 @@ import auth as A
 import engine
 import scheduler
 import seed as S
+import weatherlink as WL
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(ROOT, "data", "fairway.db")
@@ -642,7 +643,130 @@ def bundle(course, d, cause=None, user=None, role=None):
             "readings": all_(course, "reading"), "weather": all_(course, "weather"), "events": all_(course, "event"),
             "overrides": all_(course, "override"), "teetimes": all_(course, "teetime"), "schedules": all_(course, "schedule"),
             "blackouts": all_(course, "blackout"), "overlays": all_(course, "overlay"), "imports": all_(course, "import"),
-            "telemetry": all_(course, "telemetry"), "workorders": visible_orders(course, user, role), "flow_balance": flow_balance(course)}
+            "telemetry": all_(course, "telemetry"), "workorders": visible_orders(course, user, role), "flow_balance": flow_balance(course),
+            "wxlink": wx_public(course)}
+
+
+# ------------------------------------------------------------------ cloud weather link (no hardware)
+WX_EVERY_MIN = 15
+
+
+def wx_public(course):
+    """The link as the browser sees it: never the secret, and only the last 4 characters of the key."""
+    lk = get(course, "wxlink", "link")
+    if not lk:
+        return None
+    out = {k: v for k, v in lk.items() if k not in ("api_key", "api_secret")}
+    out["key_hint"] = ("…" + lk["api_key"][-4:]) if lk.get("api_key") else None
+    out["every_min"] = WX_EVERY_MIN
+    return out
+
+
+def wx_store(course, obs, provider):
+    """Write one reading into that day's weather record. Sample readings are kept apart (source 'sample'),
+    so made-up numbers never reach a real watering plan."""
+    local = datetime.fromisoformat(obs["ts"]).astimezone(TZ).date().isoformat() if obs.get("ts") else datetime.now(TZ).date().isoformat()
+    sample = provider == "sample"
+    key = f"{local}:{'sample' if sample else 'cloud'}"
+    rec = WL.to_daily(obs, local, get(course, "weather", key))
+    rec["label"] = "sample data (not a real station)" if sample else "WeatherLink cloud"
+    if sample:
+        rec["source"], rec["kind"] = "sample", "sample"
+    put(course, "weather", key, rec)
+    return rec
+
+
+def wx_fetch(lk):
+    if lk.get("provider") == "sample":
+        return WL.parse_current(WL.sample_payload())
+    return WL.fetch_current(lk.get("station_id"), lk.get("api_key"), lk.get("api_secret"))
+
+
+def wx_sync(course, lk):
+    """Fetch outside the database lock, then save under it. Returns (record or None, error or None)."""
+    try:
+        obs, err = wx_fetch(lk), None
+    except WL.LinkError as e:
+        obs, err = None, str(e)
+    with LOCK:
+        cur = get(course, "wxlink", "link")
+        if not cur:
+            return None, "The weather link was removed."
+        now = datetime.now(TZ).isoformat(timespec="seconds")
+        cur["last_try"] = now
+        rec = None
+        if obs:
+            rec = wx_store(course, obs, cur.get("provider"))
+            cur.update(last_sync=now, last_obs=obs, status="ok", error=None)
+        else:
+            cur.update(status="error", error=err)
+        put(course, "wxlink", "link", cur)
+        CX.commit()
+    return rec, err
+
+
+def wx_loop():
+    import time
+    while True:
+        time.sleep(WX_EVERY_MIN * 60)
+        with LOCK:
+            links = [(r[0], json.loads(r[1])) for r in CX.execute("select course, data from docs where kind='wxlink' and id='link'")]
+        for course, lk in links:
+            try:
+                wx_sync(course, lk)
+            except Exception:  # noqa: one station's trouble must not stop the others
+                import traceback
+                traceback.print_exc()
+
+
+def unlocked(fn, *a):
+    """Run a slow network call without holding the database lock (the request handler holds it once)."""
+    LOCK.release()
+    try:
+        return fn(*a)
+    finally:
+        LOCK.acquire()
+
+
+def do_wxlink(course, b, who):
+    """op: stations (list the account's stations) | test (read once, save nothing) | save | sync | remove."""
+    op = b.get("op")
+    old = get(course, "wxlink", "link") or {}
+    provider = b.get("provider") or old.get("provider") or "weatherlink"
+    if provider not in ("weatherlink", "sample"):
+        return 400, {"error": "Unknown weather service"}
+    key = (b.get("api_key") or "").strip() or old.get("api_key")
+    secret = (b.get("api_secret") or "").strip() or old.get("api_secret")
+    if op == "remove":
+        delete(course, "wxlink", "link")
+        CX.commit()
+        return 200, {"removed": True}
+    if op == "sync":
+        if not old:
+            return 400, {"error": "No weather link set up yet"}
+        rec, err = unlocked(wx_sync, course, old)
+        return (400, {"error": err, "wxlink": wx_public(course)}) if err else (200, {"record": rec, "wxlink": wx_public(course)})
+    try:
+        if provider == "weatherlink" and op == "stations":
+            return 200, {"stations": unlocked(WL.list_stations, key, secret)}
+        lk = {"provider": provider, "station_id": str(b.get("station_id") or old.get("station_id") or "").strip(),
+              "station_name": b.get("station_name") or old.get("station_name"), "api_key": key if provider == "weatherlink" else None,
+              "api_secret": secret if provider == "weatherlink" else None}
+        if provider == "sample":
+            lk["station_name"] = "Sample station"
+        obs = unlocked(wx_fetch, lk)
+    except WL.LinkError as e:
+        return 400, {"error": str(e)}
+    if op == "test":
+        return 200, {"obs": obs}
+    if op != "save":
+        return 400, {"error": "unknown op"}
+    now = datetime.now(TZ).isoformat(timespec="seconds")
+    lk.update(connected_at=now, connected_by=who, last_try=now, last_sync=now, last_obs=obs, status="ok", error=None)
+    put(course, "wxlink", "link", lk)
+    rec = wx_store(course, obs, provider)
+    CX.commit()
+    return 200, {"record": rec, "wxlink": wx_public(course)}
 
 
 def visible_orders(course, user, role):
@@ -1086,6 +1210,8 @@ class H(BaseHTTPRequestHandler):
                     b.pop("gps", None)
                 if action == "team":
                     return self.team(user, cid, b, now)
+                if action == "wxlink":
+                    return self.send(*do_wxlink(cid, b, who))
                 if action == "privacy":
                     c = cfg_of(cid)
                     pv = dict(course_privacy(cid))
@@ -1388,6 +1514,7 @@ def main():
     else:
         seed_directory()
     ensure_demo_accounts()
+    threading.Thread(target=wx_loop, daemon=True).start()  # pulls each course's cloud weather link every 15 min
     try:
         srv = ThreadingHTTPServer((HOST, PORT), H)
     except OSError:
