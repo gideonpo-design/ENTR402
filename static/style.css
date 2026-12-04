@@ -113,3 +113,19 @@ form.f label{display:block;font-size:12px;color:var(--mut);margin:6px 0 2px}form
 .clg i{width:16px;height:0;display:inline-block}.clg i.sq{width:10px;height:10px;border-radius:3px}.clg i.hb{width:12px;height:10px;background:repeating-linear-gradient(45deg,#eef1ee 0 3px,#c9d1cb 3px 5px);border:1px solid #c9d1cb}
 .ctable summary{font-size:11.5px;color:#1f6fd6;cursor:pointer;margin:2px 0}.swatch{display:inline-block;width:10px;height:10px;border-radius:2px;vertical-align:middle}
 .scroll{max-height:340px;overflow:auto}.bar{display:inline-block;height:8px;background:#8a6d3b;border-radius:0 4px 4px 0;vertical-align:middle}
+/* sprinkler heads of the selected zone */
+.hd{background:none;border:0}
+.hd-pop{position:relative;width:24px;height:24px;animation:hdpop .32s cubic-bezier(.2,1.6,.4,1) both;transform-origin:50% 50%;cursor:pointer}
+@keyframes hdpop{0%{transform:scale(0);opacity:0}100%{transform:scale(1);opacity:1}}
+.hd-pop .hico{display:block;filter:drop-shadow(0 1px 2px #0008);transition:transform .15s}
+.hd-pop:hover .hico,.hd-pop.hl .hico{transform:scale(1.35)}
+.hd-pop.hl::before,.hd.on .hd-pop::before{content:'';position:absolute;inset:-7px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 0 2px #06223d,0 0 12px #fff;animation:hdring 1.4s ease-out infinite}
+@keyframes hdring{0%{transform:scale(.8);opacity:1}100%{transform:scale(1.35);opacity:.15}}
+.hd-l{position:absolute;left:25px;top:3px;background:rgba(6,34,61,.88);color:#fff;font-size:11px;font-weight:700;padding:1px 5px;border-radius:5px;white-space:nowrap;pointer-events:none}
+.hd.on .hd-l{background:#fff;color:#06223d;box-shadow:0 0 0 2px #06223d}
+#map.hd-small .hd-pop{transform:scale(.75);animation-name:hdpop-s}@keyframes hdpop-s{0%{transform:scale(0)}100%{transform:scale(.75)}}
+#map.hd-nolbl .hd:not(.on) .hd-l{display:none}
+.hd-tip{font-size:12px;line-height:1.45}
+#legend .hico{width:16px;height:16px;flex:none}
+.htab tr[data-a]{cursor:pointer}.htab tr[data-a]:hover td{background:#eef6ff}.htab td,.htab th{padding:4px 6px;font-size:12px}
+#zhint{top:auto;bottom:44px}

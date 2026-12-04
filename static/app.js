@@ -56,7 +56,7 @@ function initMap() {
   map.on('zoomend', applyZoom); map.on('zoomend moveend', declutter);
   map.on('click', onMapClick);
 }
-const LAYERS = [['holes','Holes & greens',1],['zones','Zones (by action)',1],['heads','Heads / VIH (zoom in)',1],['mainline','Mainline',1],['laterals','Laterals (zoom in)',1],
+const LAYERS = [['holes','Holes & greens',1],['zones','Zones (by action)',1],['focus','Heads of selected zone',1],['cover','Head throw radius',1],['mainline','Mainline',1],
   ['control','Comm + 24 VAC wiring',0],['power','120 V supply',0],['devices','Pump, valves, controllers',1],['sensors','Soil sensors',1],['labels','Labels',1],['overlay','Supplied drawing overlay',0]];
 const vis = Object.fromEntries(LAYERS.map(l => [l[0], !!l[2]]));
 function drawMap() {
@@ -71,9 +71,10 @@ function drawMap() {
     L.polyline(h.centerline, {color:'#fff', weight:1.5, dashArray:'4 6', opacity:.8}).addTo(L_.holes);
     L.marker(h.green, {opacity:0}).bindTooltip(String(h.number), {permanent:true, direction:'center', className:'lbl hole'}).on('click', () => select('hole', h.number)).addTo(L_.labels);
   }
+  ZPOLY = {}; HBZ = {}; LBZ = {};
   for (const z of B.zones) {
     const r = recOf(z.id); const col = COL[r?.action] || COL.none;
-    if (z.poly?.length > 2) L.polygon(z.poly, {color:col, weight: sel.id===z.id?4:2, fillColor:col, fillOpacity:.28}).on('click', e => { L.DomEvent.stop(e); select('zone', z.id); }).addTo(L_.zones);
+    if (z.poly?.length > 2) ZPOLY[z.id] = L.polygon(z.poly, {color:col, weight:2, fillColor:col, fillOpacity:.28}).on('click', e => { L.DomEvent.stop(e); select('zone', z.id); }).addTo(L_.zones);
   }
   const lineStyle = {comm_cable:{color:'#ff9b30',weight:2,dashArray:'6 4'}, control_wire:{color:'#ffe14d',weight:1.5,dashArray:'2 4'}, power_120v:{color:'#ff4d4d',weight:2,dashArray:'8 4'}};
   const grp = {mainline:'mainline', lateral:'laterals', comm_cable:'control', control_wire:'control', power_120v:'power'};
@@ -88,12 +89,11 @@ function drawMap() {
         flowArrows(a.geom.coords).forEach(m => m.addTo(L_.mainline));
         continue;
       }
-      if (a.kind === 'lateral') { const col = COL[recOf(a.zone)?.action] || '#9ad0ff';
-        L.polyline(a.geom.coords, {color:'#06223d', weight:4, opacity:.55}).addTo(L_.laterals);
-        L.polyline(a.geom.coords, {color:col, weight:2, opacity:.95}).on('click', pick(a)).addTo(L_.laterals); continue; }
+      if (a.kind === 'lateral') { if (a.zone) (LBZ[a.zone] = LBZ[a.zone] || []).push(a); continue; }  // drawn only for the focused zone
       L.polyline(a.geom.coords, lineStyle[a.kind]||{color:'#fff'}).on('click', pick(a)).addTo(L_[grp[a.kind]||'mainline']); continue;
     }
     const isHead = a.kind === 'rotor' || a.kind === 'spray';
+    if (isHead) { (HBZ[a.zone || '_'] = HBZ[a.zone || '_'] || []).push(a); continue; }  // shown only when their zone is selected
     const r = a.zone ? recOf(a.zone) : null;
     const col = isHead ? (a.props.status && a.props.status !== 'ok' ? '#c23b2b' : (COL[r?.action] || '#ddd')) : a.kind === 'soil_sensor' ? '#b388ff' : '#ffd54d';
     const m = L.circleMarker(a.geom.coords, {radius: isHead ? 4 : 6.5, color: isHead ? '#ffffff' : '#0f2a1e', weight: isHead?1.5:2, fillColor: col, fillOpacity:1}).on('click', pick(a));
@@ -117,20 +117,49 @@ function drawMap() {
     <div><i class="pt" style="background:${COL.Water}"></i>Water</div><div><i class="pt" style="background:${COL.Hold}"></i>Hold</div><div><i class="pt" style="background:${COL.Check}"></i>Check (missing data)</div>
     <div class="lg-h">Pipe</div>
     <div><i class="ln" style="height:6px;background:#3fb0ff;box-shadow:0 0 0 2px #06223d"></i>Mainline 8″</div><div><i class="ln" style="height:3px;background:#3fb0ff;box-shadow:0 0 0 2px #06223d"></i>Mainline 4″ <span class="note">› = flow</span></div>
-    <div><i class="ln" style="height:2px;background:${COL.Water}"></i>Lateral (zone colour)</div>
+    <div><i class="ln" style="height:2px;background:${COL.Water}"></i>Lateral (selected zone)</div>
+    <div class="lg-h">Sprinkler heads (select a zone)</div><div>${headIcon(360, COL.Water, 0)}Full-circle head</div><div>${headIcon(180, COL.Water, -90)}Part-circle (arc faces turf)</div><div>${headIcon(360, "#c23b2b", 0)}Needs repair</div>
     <div class="lg-h">Control</div>
     <div><i style="border-color:#ff9b30;border-top-style:dashed"></i>Comm cable</div><div><i style="border-color:#ffe14d;border-top-style:dotted"></i>24 VAC</div><div><i style="border-color:#ff4d4d;border-top-style:dashed"></i>120 V</div>
     <div class="lg-h">Devices</div>
     <div><i class="pt" style="background:#ffd54d"></i>Pump / valve / controller</div><div><i class="pt" style="background:#b388ff"></i>Soil sensor</div>
     <div class="prov" style="display:block;margin-top:6px"><b>Holes & turf: OpenStreetMap</b> (ODbL). <b>Pipes, heads, wiring: simulated</b> until traced from the supplied drawings.</div></details>`;
-  applyZoom(); setTimeout(declutter, 50);
+  applyZoom(); showFocus(focusZone, focusHead); setTimeout(declutter, 50);
 }
-const DETAIL_Z = 17;
-function applyZoom() { // heads & laterals only at working zooms; head size grows with zoom
-  if (!map || !B) return; const z = map.getZoom(), deep = z >= DETAIL_Z;
-  for (const k of ['heads','laterals']) { const on = vis[k] && deep; if (on && !map.hasLayer(L_[k])) L_[k].addTo(map); if (!on && map.hasLayer(L_[k])) map.removeLayer(L_[k]); }
-  L_.heads.eachLayer(m => m.setRadius(z >= 19.5 ? 7 : z >= 18.5 ? 6 : 4.5));
-  const hint = $('#zhint'); if (hint) hint.hidden = deep || !(vis.heads || vis.laterals);
+let ZPOLY = {}, HBZ = {}, LBZ = {}, focusZone = null, focusHead = null;
+function applyZoom() {
+  if (!map || !B) return;
+  const hint = $('#zhint'); if (hint) { hint.hidden = !!focusZone || view !== 'map'; hint.textContent = 'Click a zone (or a hole, then a zone) to see its sprinkler heads'; }
+  const z = map.getZoom(); $('#map').classList.toggle('hd-small', z < 17.5); $('#map').classList.toggle('hd-nolbl', z < 18);
+}
+function headIcon(arc, col, rot, extra = '') { // disc in zone colour, lighter wedge = spray arc, dark centre = head
+  const R = 10, wedge = arc >= 360 ? `<circle cx="12" cy="12" r="${R-2}" fill="#fff" opacity=".45"/>`
+    : (() => { const a0 = -arc / 2 * Math.PI / 180, a1 = arc / 2 * Math.PI / 180, r = R - 2;
+        return `<path d="M12 12 L${12 + r*Math.cos(a0)} ${12 + r*Math.sin(a0)} A${r} ${r} 0 ${arc > 180 ? 1 : 0} 1 ${12 + r*Math.cos(a1)} ${12 + r*Math.sin(a1)} Z" fill="#fff" opacity=".55" transform="rotate(${rot} 12 12)"/>`; })();
+  return `<svg class="hico" width="24" height="24" viewBox="0 0 24 24" ${extra}><circle cx="12" cy="12" r="${R}" fill="${col}" stroke="#fff" stroke-width="2"/>${wedge}<circle cx="12" cy="12" r="2.4" fill="#06223d"/></svg>`;
+}
+function showFocus(zid, hid) { // the selected zone's heads, lateral and throw circles; other zones fade back
+  focusZone = zid || null; focusHead = hid || null;
+  if (L_.focus) { L_.focus.clearLayers(); L_.cover.clearLayers(); } else return;
+  for (const [id, pg] of Object.entries(ZPOLY)) pg.setStyle(zid ? (id === zid ? {weight:4, fillOpacity:.12, opacity:1} : {weight:1, fillOpacity:.1, opacity:.45}) : {weight:2, fillOpacity:.28, opacity:1});
+  applyZoom();
+  if (!zid) return;
+  const z = B.zones.find(z => z.id === zid), r = recOf(zid), col = COL[r?.action] || COL.none;
+  for (const l of LBZ[zid] || []) if (l.geom.coords.length > 1) {
+    L.polyline(l.geom.coords, {color:'#06223d', weight:6, opacity:.7, lineCap:'round', lineJoin:'round'}).addTo(L_.focus);
+    L.polyline(l.geom.coords, {color:col, weight:3, opacity:1, lineCap:'round', lineJoin:'round'}).on('click', e => { L.DomEvent.stop(e); select('asset', l.id); }).addTo(L_.focus);
+  }
+  const heads = HBZ[zid] || [], c = z?.poly?.length ? L.polygon(z.poly).getBounds().getCenter() : null;
+  heads.forEach((a, i) => {
+    const bad = a.props.status && a.props.status !== 'ok', hc = bad ? '#c23b2b' : col, arc = +a.props.arc || 360;
+    const rot = c ? Math.atan2(-(c.lat - a.geom.coords[0]), (c.lng - a.geom.coords[1]) * Math.cos(c.lat * Math.PI / 180)) * 180 / Math.PI : 0;
+    if (a.props.radius_ft > 0) L.circle(a.geom.coords, {radius: a.props.radius_ft * 0.3048, color: hc, weight: 1, opacity: .5, fillColor: hc, fillOpacity: .07, interactive: false}).addTo(L_.cover);
+    const lbl = a.props.station != null ? a.id : a.label;
+    const m = L.marker(a.geom.coords, {zIndexOffset: a.id === hid ? 1000 : 500, riseOnHover: true, icon: L.divIcon({className: 'hd' + (a.id === hid ? ' on' : '') + (bad ? ' bad' : ''),
+      html: `<div class="hd-pop" style="animation-delay:${Math.min(i, 30) * 22}ms" data-hd="${a.id}">${headIcon(arc, hc, rot)}<span class="hd-l">${esc(lbl)}</span></div>`, iconSize: [24, 24], iconAnchor: [12, 12]})});
+    m.bindTooltip(`<b>${esc(a.id)}</b> · ${esc(a.props.manufacturer||'')} ${esc(a.props.model||'Unknown')}<br>${arc}° arc · ${a.props.radius_ft ?? '?'} ft · ${a.props.rated_gpm ?? '?'} GPM @ ${a.props.rated_psi ?? '?'} psi<br>${esc(a.props.controller||'')} station ${a.props.station ?? '?'} · <b>${esc(a.props.status||'Unknown')}</b>`, {direction:'top', offset:[0,-12], className:'hd-tip'});
+    m.on('click', e => { L.DomEvent.stop(e); select('asset', a.id); }).addTo(L_.focus);
+  });
 }
 function flowArrows(coords) { // one chevron per pipe leg longer than 60 m, pointing downstream
   const out = [];
@@ -183,15 +212,15 @@ function renderSide() {
 
 /* ---------------- selection + drawer ---------------- */
 function select(type, id, keepView) {
-  sel = {type, id}; $('#v-map').classList.remove('nodrawer'); map.invalidateSize();
+  sel = {type, id}; $('#v-map').classList.remove('nodrawer'); map.invalidateSize(); $('#legend details')?.removeAttribute('open');
   if (traceLayer) { map.removeLayer(traceLayer); traceLayer = null; }
-  if (type === 'hole') { holeSel = id; const h = B.holes.find(h => h.number === id); if (!keepView) map.fitBounds([h.green, ...h.green_poly, ...(h.tee_polys||[h.tee_poly]).flat(), ...h.centerline], {padding:[40,40], maxZoom:19}); drawerHole(h); }
-  if (type === 'zone') { const z = B.zones.find(z => z.id === id); if (!keepView && z.poly?.length) map.fitBounds(z.poly, {padding:[80,80], maxZoom:19.5}); drawerZone(z); }
-  if (type === 'asset') { const a = assetById(id); if (!a) return; if (!keepView) a.geom.type==='Point' ? map.setView(a.geom.coords, Math.max(map.getZoom(), 19.5)) : map.fitBounds(a.geom.coords, {padding:[60,60]}); drawerAsset(a); }
+  if (type === 'hole') { showFocus(null);  holeSel = id; const h = B.holes.find(h => h.number === id); if (!keepView) map.fitBounds([h.green, ...h.green_poly, ...(h.tee_polys||[h.tee_poly]).flat(), ...h.centerline], {padding:[40,40], maxZoom:19}); drawerHole(h); }
+  if (type === 'zone') { const z = B.zones.find(z => z.id === id); showFocus(id); if (!keepView && z.poly?.length) map.fitBounds([...z.poly, ...(HBZ[id]||[]).map(a => a.geom.coords)], {padding:[70,70], maxZoom:19.5}); drawerZone(z); }
+  if (type === 'asset') { const a = assetById(id); if (!a) return; showFocus(a.zone && (a.kind==='rotor'||a.kind==='spray'||a.kind==='lateral'||a.kind==='soil_sensor') ? a.zone : null, a.id); if (!keepView) a.geom.type==='Point' ? map.setView(a.geom.coords, Math.max(map.getZoom(), 19.5)) : map.fitBounds(a.geom.coords, {padding:[60,60]}); drawerAsset(a); }
   renderSide(); setTimeout(() => map.invalidateSize(), 10);
 }
 const closeBtn = '<button class="sm close" onclick="closeDrawer()">✕</button>';
-function closeDrawer() { $('#v-map').classList.add('nodrawer'); sel = {}; if (traceLayer) map.removeLayer(traceLayer); setTimeout(()=>map.invalidateSize(),10); }
+function closeDrawer() { $('#v-map').classList.add('nodrawer'); sel = {}; showFocus(null); if (traceLayer) map.removeLayer(traceLayer); setTimeout(()=>map.invalidateSize(),10); }
 function gauge(r) {
   if (r.frac == null) return '<div class="note">Stored water: Unknown</div>';
   const p = v => Math.max(0, Math.min(100, v*100));
@@ -231,7 +260,10 @@ function drawerZone(z) {
    ${recCard(r)}
    <div class="tabs"><button class="sm on" data-t="bal">Water balance</button><button class="sm" data-t="ovr">Override</button><button class="sm" data-t="log">Log data</button><button class="sm" data-t="set">Settings</button><button class="sm" data-t="hist">History</button></div>
    <div id="ztab"></div></div>
-   <div class="sec"><h3>Heads</h3>${heads.map(a=>`<span class="chip" style="cursor:pointer" data-a="${a.id}">${a.id}</span>`).join('')||'<span class="note">None mapped</span>'}</div>`;
+   <div class="sec"><h3>Sprinkler heads · ${heads.length}</h3>${heads.length ? `<div class="note" style="margin-bottom:6px">Shown on the map with their spray arc and throw radius. Hover a row to find it; click to open it.</div>
+     <table class="htab"><tr><th>Head</th><th>Model</th><th>Arc</th><th>Throw</th><th>GPM</th><th>Status</th></tr>${heads.map(a=>`<tr data-a="${a.id}" data-hl="${a.id}"><td><b>${esc(a.id)}</b></td><td>${esc(a.props.model||'Unknown')}</td><td>${a.props.arc??'?'}°</td><td>${a.props.radius_ft??'?'} ft</td><td>${a.props.rated_gpm??'?'}</td><td><span class="badge ${a.props.status==='ok'?'Hold':'Unscheduled'}">${esc(a.props.status||'Unknown')}</span></td></tr>`).join('')}</table>
+     <div class="note">${heads.reduce((s,a)=>s+(+a.props.rated_gpm||0),0).toFixed(1)} GPM rated if all ran together · ${esc(z.gpm_source||'')}</div>` : '<span class="note">None mapped</span>'}</div>`;
+  $('#drawer').onmouseover = e => { const t = e.target.closest('[data-hl]'); document.querySelectorAll('.hd-pop.hl').forEach(x => x.classList.remove('hl')); if (t) document.querySelector(`.hd-pop[data-hd="${CSS.escape(t.dataset.hl)}"]`)?.classList.add('hl'); };
   const tabs = {
     bal: () => balanceChart(z, r) + `<details class="ctable"><summary>Daily table</summary><table><tr><th>Day</th><th>ETc</th><th>Rain (src)</th><th>Net irr.</th><th>Stored</th></tr>${(r.trail||[]).map(t=>`<tr><td>${t.date.slice(5)}</td><td>${t.et_c??'?'}</td><td>${t.rain??'Unknown'} ${t.rain_src?`<span class="note">${t.rain_src}</span>`:''}</td><td>${t.net_irr??'<b style="color:var(--check)">Unknown</b>'}</td><td>${Math.round(t.frac*100)}%</td></tr>`).join('')}</table></details>
       <div class="note">Anchor: ${esc(z.anchor?.source||'none')} (${z.anchor?Math.round(z.anchor.frac*100)+'%':''}). Forecast (timing only, never credited): ${r.forecast?`${r.forecast.rain_in} in @ ${Math.round(r.forecast.prob*100)}%`:'none'}.</div>`,
