@@ -66,15 +66,15 @@ function drawMap() {
   const c = B.course;
   // holes
   for (const h of B.holes) {
-    L.polygon(h.green_poly, {color:'#e9ffe9', weight:1.5, fillColor:'#4caf50', fillOpacity:.25}).addTo(L_.holes);
-    L.polygon(h.tee_poly, {color:'#e9ffe9', weight:1, fillOpacity:.15}).addTo(L_.holes);
-    L.polyline(h.centerline, {color:'#fff', weight:1.5, dashArray:'4 6', opacity:.8}).addTo(L_.holes);
+    L.polygon(h.green_poly, {color:'#e9ffe9', weight:1, opacity:.45, fillColor:'#4caf50', fillOpacity:.06, interactive:false}).addTo(L_.holes);
+    L.polygon(h.tee_poly, {color:'#e9ffe9', weight:1, opacity:.35, fillOpacity:.04, interactive:false}).addTo(L_.holes);
+    L.polyline(h.centerline, {color:'#fff', weight:1, dashArray:'4 6', opacity:.4, interactive:false}).addTo(L_.holes);
     L.marker(h.green, {opacity:0}).bindTooltip(String(h.number), {permanent:true, direction:'center', className:'lbl hole'}).on('click', () => select('hole', h.number)).addTo(L_.labels);
   }
   ZPOLY = {}; HBZ = {}; LBZ = {};
   for (const z of B.zones) {
     const r = recOf(z.id); const col = COL[r?.action] || COL.none;
-    if (z.poly?.length > 2) ZPOLY[z.id] = L.polygon(z.poly, {color:col, weight:2, fillColor:col, fillOpacity:.28}).on('click', e => { L.DomEvent.stop(e); select('zone', z.id); }).addTo(L_.zones);
+    if (z.poly?.length > 2) ZPOLY[z.id] = L.polygon(z.poly, {color:col, weight:1.5, opacity:.55, fillColor:col, fillOpacity:.08}).on('click', e => { L.DomEvent.stop(e); select('zone', z.id); }).addTo(L_.zones);
   }
   const lineStyle = {comm_cable:{color:'#ff9b30',weight:2,dashArray:'6 4'}, control_wire:{color:'#ffe14d',weight:1.5,dashArray:'2 4'}, power_120v:{color:'#ff4d4d',weight:2,dashArray:'8 4'}};
   const grp = {mainline:'mainline', lateral:'laterals', comm_cable:'control', control_wire:'control', power_120v:'power'};
@@ -141,7 +141,7 @@ function headIcon(arc, col, rot, extra = '') { // disc in zone colour, lighter w
 function showFocus(zid, hid) { // the selected zone's heads, lateral and throw circles; other zones fade back
   focusZone = zid || null; focusHead = hid || null;
   if (L_.focus) { L_.focus.clearLayers(); L_.cover.clearLayers(); } else return;
-  for (const [id, pg] of Object.entries(ZPOLY)) pg.setStyle(zid ? (id === zid ? {weight:4, fillOpacity:.12, opacity:1} : {weight:1, fillOpacity:.1, opacity:.45}) : {weight:2, fillOpacity:.28, opacity:1});
+  for (const [id, pg] of Object.entries(ZPOLY)) pg.setStyle(zid ? (id === zid ? {weight:3, fillOpacity:.1, opacity:.95} : {weight:1, fillOpacity:.03, opacity:.25}) : {weight:1.5, fillOpacity:.08, opacity:.55});
   applyZoom();
   if (!zid) return;
   const z = B.zones.find(z => z.id === zid), r = recOf(zid), col = COL[r?.action] || COL.none;
