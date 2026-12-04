@@ -126,8 +126,9 @@ function showUpload(res) {
   const prev = B.assets.filter(a => a.source === 'CSV upload').length;
   $('#drawer').innerHTML = closeBtn + `<div class="sec" id="upPanel"><h2>Upload irrigation map</h2>
    <p class="sub">A CSV with one row per head, valve, controller or meter, in decimal-degree <b>lat</b>/<b>lng</b> (from GPS, as-builts or your central control export). Pipes and wires are several rows sharing a <b>line_id</b>, ordered by <b>seq</b>. Rows with a new <b>zone</b> id create that zone.</p>
-   <p><a href="/samples/irrigation_template.csv" download>Template CSV</a> · <a href="/samples/irrigation_sample_huron_hills.csv" download>Huron Hills example (simulated)</a></p>
+   <p><a href="samples/irrigation_template.csv" download>Template CSV</a> · <a href="samples/irrigation_sample_huron_hills.csv" download>Huron Hills example (simulated)</a></p>
    <button class="pri" id="upPick">${res ? 'Choose another file' : 'Choose CSV file…'}</button>
+   ${COURSE === 'huron-hills' ? '<button id="upSample">Try the Huron Hills example</button>' : ''}
    ${res ? `<div class="card" style="margin-top:12px"><b>${esc(UPLOAD.name)}</b>: ${res.points} items and ${res.lines} pipe/wire runs${k ? ` (${esc(k)})` : ''}.
      ${res.new_zones.length ? `<div class="note">New zones: ${res.new_zones.map(z => `${esc(z.id)} (${esc(z.kind)}, ${z.heads} heads)`).join(', ')}. Zone type is guessed from where the heads sit; change it in zone settings.</div>` : ''}
      ${res.error_count ? `<p class="err">${res.error_count} row${res.error_count > 1 ? 's' : ''} need fixing before anything is saved:</p><div class="errs">${res.errors.map(e => `Row ${e.row}: ${esc(e.error)}`).join('<br>')}</div>`
@@ -136,6 +137,7 @@ function showUpload(res) {
           <button class="pri" id="upSave">Add to the map</button>`}</div>` : ''}
    <p class="note">Uploaded items are marked "uploaded — field-verify" until a technician confirms them. Only this course's team can see them.</p></div>`;
   $('#upPick').onclick = () => { $('#csvFile').value = ''; $('#csvFile').click(); };
+  const ex = $('#upSample'); if (ex) ex.onclick = async () => useCSV('irrigation_sample_huron_hills.csv (simulated)', await (await fetch('samples/irrigation_sample_huron_hills.csv')).text());
   const sv = $('#upSave'); if (sv) sv.onclick = async () => { sv.disabled = true;
     try { const r = await api(`/api/course/${COURSE}/irrigation_csv`, {rows: UPLOAD.rows, commit: true, replace: !!$('#upReplace')?.checked});
       if (!r.committed) { sv.disabled = false; return showUpload(r); }
@@ -144,12 +146,12 @@ function showUpload(res) {
       closeDrawer(); if (pts.length) map.fitBounds(pts, {padding: [40, 40], maxZoom: 18});
     } catch (err) { sv.disabled = false; toast(err.message); } };
 }
-$('#csvFile').onchange = async () => {
-  const f = $('#csvFile').files[0]; if (!f) return;
-  const rows = parseCSV(await f.text()).filter(r => r.some(c => String(c).trim()));
+$('#csvFile').onchange = async () => { const f = $('#csvFile').files[0]; if (f) useCSV(f.name, await f.text()); };
+async function useCSV(name, text) {
+  const rows = parseCSV(text).filter(r => r.some(c => String(c).trim()));
   if (rows.length < 2) return toast('That file has no rows under its header');
   const hdr = rows[0].map(h => h.trim());
-  UPLOAD = {name: f.name, rows: rows.slice(1).map(r => Object.fromEntries(hdr.map((h, i) => [h, r[i] ?? ''])))};
+  UPLOAD = {name, rows: rows.slice(1).map(r => Object.fromEntries(hdr.map((h, i) => [h, r[i] ?? ''])))};
   try {
     const res = await api(`/api/course/${COURSE}/irrigation_csv`, {rows: UPLOAD.rows, replace: true});  // an earlier upload is replaced unless unticked
     upClear(); upLayer = L.layerGroup().addTo(map);
@@ -159,7 +161,7 @@ $('#csvFile').onchange = async () => {
     if (pts.length) map.fitBounds(pts, {padding: [40, 40], maxZoom: 18});
     showUpload(res);
   } catch (err) { toast(err.message); }
-};
+}
 const _closeDrawer = closeDrawer;
 closeDrawer = function () { upClear(); return _closeDrawer(); };
 

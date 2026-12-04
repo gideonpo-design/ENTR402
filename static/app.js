@@ -68,7 +68,7 @@ function initMap() {
   map.on('click', onMapClick);
 }
 const LAYERS = [['holes','Holes & greens',1],['zones','Zones (by action)',1],['focus','Heads of selected zone',1],['cover','Head throw radius',1],['mainline','Mainline',1],
-  ['control','Comm + 24 VAC wiring',0],['power','120 V supply',0],['devices','Pump, valves, controllers',1],['sensors','Soil sensors',1],['labels','Labels',1],['wo','Work orders',1],['overlay','Supplied drawing overlay',0]];
+  ['control','Comm + 24 VAC wiring',0],['power','120 V supply',0],['devices','Pump, valves, controllers',1],['sensors','Soil sensors',1],['labels','Labels',1],['zonemeters','Field-valve flow sensors',0],['wo','Work orders',1],['overlay','Supplied drawing overlay',0]];
 const vis = Object.fromEntries(LAYERS.map(l => [l[0], !!l[2]]));
 function drawMap() {
   if (!map) initMap();
@@ -110,7 +110,7 @@ function drawMap() {
     const m = L.circleMarker(a.geom.coords, {radius: isHead ? 4 : 6.5, color: isHead ? '#ffffff' : '#0f2a1e', weight: isHead?1.5:2, fillColor: col, fillOpacity:1}).on('click', pick(a));
     m._fwHead = isHead;
     m.bindTooltip(a.label, {permanent:true, direction:'right', offset:[5,0], className:'lbl'+(isHead?'':' z')});
-    m.addTo(L_[isHead ? 'devices' : a.kind === 'soil_sensor' ? 'sensors' : 'devices']);
+    m.addTo(L_[isHead ? 'devices' : a.kind === 'soil_sensor' ? 'sensors' : a.props.role === 'zone' ? 'zonemeters' : 'devices']);
   }
   drawWOPins();
   drawOverlay();
@@ -281,6 +281,7 @@ function drawerZone(z) {
   const r = recOf(z.id); const heads = B.assets.filter(a => a.zone === z.id && (a.kind==='rotor'||a.kind==='spray'));
   $('#drawer').innerHTML = closeBtn + `<div class="sec"><h2>${esc(z.name)}</h2><div class="sub">${z.id} · ${z.kind} · ${esc(z.turf)} · ${heads.length} heads · ${num(z.area_sqft)} sq ft
     ${z.holes.length>1?'<br><b>Shared zone</b>: '+z.holes.map(h=>'hole '+h.hole+' ('+h.share*100+'%)').join(', '):''}</div>
+    ${(fz => fz ? `<div class="card" style="margin-top:8px;border-left:5px solid ${fz.state === 'ok' ? '#2f8a52' : fz.state === 'high' ? '#c23b2b' : '#c27a06'}"><b>Flow at the field valve (${esc(fz.meter)})</b>: ${fz.measured_gpm} GPM measured vs ${fz.expected_gpm} expected from its heads (${fz.pct > 0 ? '+' : ''}${fz.pct}%). ${fz.state === 'high' ? '<b>Likely leak inside this zone</b>: broken head, swing joint or lateral.' : fz.state === 'low' ? '<b>Low flow</b>: plugged nozzle, head not popping up, valve not fully open or low pressure.' : 'Normal.'} <a href="#" data-goleak="1">Leak check</a></div>` : '')((B.flow_balance?.zones || []).find(x => x.zone === z.id))}
    ${recCard(r)}
    <div class="tabs"><button class="sm on" data-t="bal">Water balance</button><button class="sm" data-t="ovr">Override</button><button class="sm" data-t="log">Log data</button><button class="sm" data-t="set">Settings</button><button class="sm" data-t="hist">History</button></div>
    <div id="ztab"></div></div>
@@ -376,6 +377,7 @@ function drawerAsset(a) {
   const last = (a.service||[]).slice(-1)[0];
   $('#drawer').innerHTML = closeBtn + `<div class="sec"><h2>${esc(a.label)}</h2><div class="sub">${a.kind.replace('_',' ')} · ${a.id}${a.zone?' · zone '+a.zone:''}</div>
    <div class="prov" style="margin:6px 0">Source: <b>${esc(a.source)}</b> · verification: ${esc(a.verification)}</div>
+   ${(fz => fz ? `<div class="card" style="margin:8px 0;border-left:5px solid ${fz.state === 'ok' ? '#2f8a52' : fz.state === 'high' ? '#c23b2b' : '#c27a06'}"><b>Last run ${fmtT(fz.from)}–${fmtT(fz.to)}</b>: ${fz.measured_gpm} GPM vs ${fz.expected_gpm} its heads should draw (${fz.pct > 0 ? '+' : ''}${fz.pct}%) · ${fz.state === 'ok' ? 'normal' : fz.state === 'high' ? 'likely leak in the zone' : 'low flow'}. <a href="#" data-goleak="1">Leak check</a></div>` : '')(a.props.role === 'zone' && (B.flow_balance?.zones || []).find(x => x.meter === a.id))}
    ${shut?`<div class="card" style="margin:8px 0"><b>Upstream shutoff:</b> <a href="#" data-a="${shut.id}">${shut.id}</a> · ${esc(shut.props.type)}<div class="note">Last repair: ${last?fmtD(last.at)+' — '+esc(last.action):'none on record'}</div></div>`:''}
    <table class="kv">${props}</table></div>
    <div class="sec"><h3>Hydraulic trace (water → ${a.kind==='rotor'?'head':'asset'})</h3>${hy.slice().reverse().map(x=>`<div class="zl" data-a="${x.id}"><span class="chip">${x.kind.replace('_',' ')}</span><span class="nm">${esc(x.label)}</span></div>`).join('')}
@@ -686,8 +688,39 @@ function psiLimits(p) { const h = HYD(), base = +(p.baseline_psi || h.baseline_p
 function zoneRatedPsi(zid) { const v = (HBZ[zid]||B.assets.filter(a => a.zone===zid && (a.kind==='rotor'||a.kind==='spray'))).map(a => +a.props.rated_psi).filter(Boolean).sort((a,b)=>a-b); return v.length ? v[v.length>>1] : null; }
 const meterLoc = m => m.props.loc || (m.upstream?.startsWith('ML-') ? 'h' + parseInt(m.upstream.slice(3)) : 'pump');
 const METER_KINDS = {flow_meter:'Flow meter', pressure_sensor:'Pressure sensor'};
+function leakPanel() {
+  const fb = B.flow_balance || {zones: [], findings: [], series: []}, bc = fb.settings || {};
+  if (!fb.zone_meters) return `<div class="card" style="margin-bottom:14px"><h3>Leak check · flow balance</h3><p class="note">Add a flow meter <b>before each field valve</b> (Location → "Before the field valve of …") and tick <b>master meter</b> on the one at the main valve. Fairway then compares each zone's meter with what its heads should draw, and the master with all the field-valve meters together, to find leaks.</p></div>`;
+  const S = fb.series, W = 1200, H = 190, pad = 34;
+  const t0 = S.length ? new Date(S[0].ts).getTime() : 0, t1 = S.length ? new Date(S.at(-1).ts).getTime() : 1, ymax = Math.max(50, ...S.map(r => r.master)) * 1.08;
+  const X = ts => pad + (new Date(ts).getTime() - t0) / Math.max(1, t1 - t0) * (W - pad - 8), Y = v => H - 20 - v / ymax * (H - 30);
+  const line = k => S.map((r, i) => (i ? 'L' : 'M') + X(r.ts).toFixed(1) + ' ' + Y(r[k]).toFixed(1)).join(' ');
+  const gaps = fb.findings.filter(f => f.type === 'mainline').map(f => `<rect x="${X(f.from) - 3}" y="8" width="${X(f.to) - X(f.from) + 6}" height="${H - 28}" fill="#c23b2b" opacity=".12"/><text x="${X(f.from)}" y="20" font-size="11" fill="#c23b2b">mainline ${f.gpm} GPM unaccounted</text>`).join('');
+  const ticks = [0, .25, .5, .75, 1].map(f => { const t = new Date(t0 + f * (t1 - t0)); return `<text x="${pad + f * (W - pad - 8)}" y="${H - 4}" font-size="10" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="#5b6b62">${fmtT(t.toISOString())}</text>`; }).join('');
+  const gapArea = S.length ? `<path d="${line('master')} ${S.slice().reverse().map(r => 'L' + X(r.ts).toFixed(1) + ' ' + Y(r.zones).toFixed(1)).join(' ')} Z" fill="#c23b2b" opacity=".45"/>` : '';
+  const chart = S.length ? `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${gaps}<text x="4" y="${Y(ymax / 1.08) + 4}" font-size="10" fill="#5b6b62">${Math.round(ymax / 1.08)}</text><text x="4" y="${Y(0)}" font-size="10" fill="#5b6b62">0</text>
+     ${gapArea}<path d="${line('master')}" fill="none" stroke="#1f6fd6" stroke-width="2"/><path d="${line('zones')}" fill="none" stroke="#2f8a52" stroke-width="2" stroke-dasharray="5 4"/>${ticks}</svg>
+     <div class="note"><span style="color:#1f6fd6">━</span> master meter ${esc(fb.master || '')} · <span style="color:#2f8a52">╌</span> sum of the field-valve meters of the zones running · <span style="color:#c23b2b">red</span>: master above the field-valve meters, water lost on the mainline</div>` : '';
+  const bad = fb.zones.filter(z => z.state !== 'ok'), ok = fb.zones.filter(z => z.state === 'ok');
+  const row = z => `<tr><td><a href="#" data-goz="${z.zone}">${esc(z.zone)}</a> <span class="note">${esc(z.name)}</span></td><td>${esc(z.meter)}</td><td>${z.expected_gpm}</td><td>${z.measured_gpm}</td><td>${z.diff_gpm > 0 ? '+' : ''}${z.diff_gpm}</td><td><span class="badge ${z.state === 'ok' ? 'Hold' : z.state === 'high' ? 'Unscheduled' : 'Check'}">${z.state === 'ok' ? 'normal' : z.state === 'high' ? 'leak? ' : 'low '}${z.pct > 0 ? '+' : ''}${z.pct}%</span></td><td class="note">${fmtT(z.from)}–${fmtT(z.to)}</td></tr>`;
+  const finding = f => f.type === 'mainline'
+    ? `<div class="card" style="border-left:6px solid #c23b2b"><b>Mainline leak: ${f.gpm} GPM unaccounted</b> (${f.pct}% of master flow), ${fmtT(f.from)}–${fmtT(f.to)}, ${f.readings} readings in a row. The master meter read more than every open field valve's meter added together, so water is leaving <b>between the master valve and the field valves</b>. Bracket it by closing isolation valves one at a time during a run and watching the gap.</div>`
+    : `<div class="card" style="border-left:6px solid ${f.type === 'zone_high' ? '#c23b2b' : '#c27a06'}"><b>${f.type === 'zone_high' ? 'Leak inside' : 'Low flow in'} <a href="#" data-goz="${f.zone}">${esc(f.name)}</a></b>: ${esc(f.meter)} read ${f.measured_gpm} GPM, its heads should draw ${f.expected_gpm} (${f.pct > 0 ? '+' : ''}${f.pct}%). ${f.type === 'zone_high' ? 'Water is escaping after the field valve: broken or stuck-open head, swing joint or lateral.' : 'Plugged nozzle or filter, a head not popping up, a valve not fully open, or low pressure.'}</div>`;
+  return `<div class="card" style="margin-bottom:14px"><h3>Leak check · flow balance</h3>
+    <p class="note">Two comparisons, every reading. <b>Inside each zone</b>: the meter before its field valve vs what its heads should draw at their pressure. <b>On the mainline</b>: the master meter vs all open field-valve meters added together. Simulated readings for the 14→15 Jul night.</p>
+    ${fb.findings.length ? fb.findings.map(finding).join('') : '<p class="note">No leaks: every zone and the mainline balance.</p>'}
+    ${chart}
+    <table style="margin-top:10px"><tr><th>Zone</th><th>Meter</th><th>Expected GPM</th><th>Measured</th><th>Diff</th><th></th><th>Ran</th></tr>${bad.map(row).join('')}</table>
+    <details><summary class="note">${ok.length} zones balance normally</summary><table>${ok.map(row).join('')}</table></details>
+    <form class="f" id="balf" style="margin-top:10px"><div class="grid2">
+      <div><label>Zone alert when off by more than (%)</label><input name="zone_tolerance_pct" type="number" step="any" value="${bc.zone_tolerance_pct}"></div>
+      <div><label>Mainline alert when unaccounted is over (% of master)</label><input name="main_tolerance_pct" type="number" step="any" value="${bc.main_tolerance_pct}"></div>
+      <div><label>Ignore differences under (GPM, meter accuracy)</label><input name="min_gpm" type="number" step="any" value="${bc.min_gpm}"></div>
+      <div><label>Readings in a row before a mainline alert</label><input name="min_readings" type="number" step="1" value="${bc.min_readings}"></div></div>
+      <p><button class="pri">Save & recheck</button></p></form></div>`;
+}
 function renderHyd() {
-  const h = HYD(), meters = B.assets.filter(a => METER_KINDS[a.kind]);
+  const h = HYD(), meters = B.assets.filter(a => METER_KINDS[a.kind] && a.props.role !== 'zone'), allMeters = B.assets.filter(a => METER_KINDS[a.kind]);
   const reads = id => B.telemetry.filter(t => t.meter === id || (id === 'PT-1' && t.pt === 'PT-1')).sort((a,b) => a.ts.localeCompare(b.ts));
   const status = m => { const rd = reads(m.id), last = rd[rd.length-1]; if (!last) return ['—', 'No readings', 'Check'];
     if (m.kind === 'flow_meter') { const over = m.props.max_gpm && last.gpm > +m.props.max_gpm; return [`${last.gpm} GPM`, fmtD(last.ts) + (last.source==='manual'?' · manual':' · simulated'), over ? 'Unscheduled' : 'Hold']; }
@@ -701,6 +734,7 @@ function renderHyd() {
   const man = B.telemetry.filter(t => t.source === 'manual').sort((a,b) => b.ts.localeCompare(a.ts));
   const nowLocal = B.now.slice(0, 16), off = B.now.slice(-6);
   $('#v-hyd').innerHTML = `<h1>Hydraulics · meters & pressure</h1><p class="note">Enter the meters on your system and the pressure your heads actually run at. Flow through a nozzle scales with the square root of pressure (Q = Q<sub>ref</sub> × √(P ÷ P<sub>ref</sub>)), so runtimes, gallons and pump loading are recalculated from what you enter. Alerts use the limits set here.</p>
+   ${leakPanel()}
    <div class="grid2">
     <div class="card"><h3>Operating pressure</h3><form class="f" id="hydf">
       <div class="grid2"><div><label>Pump discharge setpoint (psi)</label><input name="pump_setpoint_psi" type="number" step="any" value="${h.pump_setpoint_psi ?? ''}"></div>
@@ -712,12 +746,13 @@ function renderHyd() {
       <div><label>Drain-down allowance (min)</label><input name="drain_down_min" type="number" step="any" value="${h.drain_down_min}"></div></div>
       <p><button class="pri">Save & recalculate</button></p>
       <div class="note">Pressure at the heads is usually 5–15 psi below pump discharge after friction and elevation. Set it per zone below where you have gauge readings.</div></form></div>
-    <div class="card"><h3>Meters & sensors · ${meters.length}</h3><table><tr><th>ID</th><th>Type</th><th>Location</th><th>Limits</th><th>Last reading</th><th></th></tr>
+    <div class="card"><h3>Meters & sensors · ${meters.length}${allMeters.length > meters.length ? ` <span class="note">+ ${allMeters.length - meters.length} field-valve sensors (Leak check)</span>` : ''}</h3><table><tr><th>ID</th><th>Type</th><th>Location</th><th>Limits</th><th>Last reading</th><th></th></tr>
       ${meters.map(m => { const [v, when, b] = status(m); return `<tr><td><a href="#" data-meter="${m.id}">${esc(m.id)}</a></td><td>${METER_KINDS[m.kind]}</td><td>${esc(m.props.location || '—')}</td><td>${lim(m)}</td><td><span class="badge ${b}">${v}</span><div class="note">${when}</div></td><td><button class="sm" data-edit="${m.id}">Edit</button></td></tr>`; }).join('')}</table>
       <h3 style="margin-top:12px" id="mfh">Add a meter</h3><form class="f" id="mf"><input type="hidden" name="existing">
        <div class="grid2"><div><label>Type</label><select name="kind"><option value="flow_meter">Flow meter</option><option value="pressure_sensor">Pressure sensor / gauge</option></select></div>
        <div><label>ID</label><input name="id" required placeholder="e.g. FM-2 or PT-7"></div>
-       <div><label>Location</label><select name="loc"><option value="pump">Pump station</option>${holes}</select></div>
+       <div><label>Location</label><select name="loc"><option value="pump">Pump station / main valve</option>${holes}<optgroup label="Before a field valve">${B.zones.map(z => `<option value="z${esc(z.id)}">Before the field valve of ${esc(z.name)}</option>`).join('')}</optgroup></select></div>
+       <div class="fm"><label><input type="checkbox" name="master" style="width:auto"> Master meter: all water passes it</label></div>
        <div><label>Make / model</label><input name="model" placeholder="Unknown"></div>
        <div class="fm"><label>Pipe size (in)</label><input name="size_in" type="number" step="any"></div><div class="fm"><label>Max flow (GPM)</label><input name="max_gpm" type="number" step="any"></div>
        <div class="fm"><label>K-factor (pulses/gal)</label><input name="k_factor" type="number" step="any"></div>
@@ -728,7 +763,7 @@ function renderHyd() {
    </div>
    <div class="grid2" style="margin-top:14px">
     <div class="card"><h3>Log a reading</h3><form class="f" id="rf"><div class="grid2">
-      <div><label>Meter</label><select name="meter">${meters.map(m => `<option value="${m.id}">${esc(m.id)} · ${m.kind==='flow_meter'?'GPM':'psi'}</option>`).join('')}</select></div>
+      <div><label>Meter</label><select name="meter">${allMeters.map(m => `<option value="${m.id}">${esc(m.id)} · ${m.kind==='flow_meter'?'GPM':'psi'}</option>`).join('')}</select></div>
       <div><label>Reading</label><input name="value" type="number" step="any" required placeholder="GPM or psi"></div>
       <div><label>When</label><input name="ts" type="datetime-local" value="${nowLocal}"></div><div><label>Note</label><input name="note" placeholder="e.g. gauge at hole 9 QC"></div></div>
       <p><button class="pri">Save reading</button></p></form>
@@ -752,9 +787,14 @@ function renderHyd() {
     const n = (k) => d[k] === undefined || d[k] === '' ? null : parseFloat(d[k]);
     const props = kind === 'flow_meter' ? {size_in: n('size_in'), max_gpm: n('max_gpm'), k_factor: n('k_factor')} : {baseline_psi: n('baseline_psi'), low_alert_psi: n('low_alert_psi'), high_alert_psi: n('high_alert_psi')};
     props.model = d.model || 'Unknown'; props.loc = d.loc;
+    if (kind === 'flow_meter') { props.role = d.loc.startsWith('z') ? 'zone' : d.master ? 'master' : null; props.zone = d.loc.startsWith('z') ? d.loc.slice(1) : null; }
     let geom = ex?.geom, upstream = ex?.upstream || 'FM-1';
     if (!ex || meterLoc(ex) !== d.loc) { const k = meters.length + 1;
-      if (d.loc === 'pump') { const f = assetById('FM-1').geom.coords; geom = {type:'Point', coords:[f[0] - 0.00006 * k, f[1] + 0.00008]}; upstream = 'FM-1'; props.location = 'Pump station'; }
+      if (d.loc.startsWith('z')) { const zid = d.loc.slice(1), z = B.zones.find(x => x.id === zid), lat = B.assets.find(a => a.kind === 'lateral' && a.zone === zid), hs = B.assets.filter(a => a.zone === zid && a.geom.type === 'Point');
+        geom = {type:'Point', coords: lat ? lat.geom.coords[0] : hs.length ? [hs.reduce((s, a) => s + a.geom.coords[0], 0) / hs.length, hs.reduce((s, a) => s + a.geom.coords[1], 0) / hs.length] : (z.poly?.[0] || [B.course.lat, B.course.lng])};
+        upstream = lat?.upstream || null; props.location = 'Before the field valve of ' + (z?.name || zid); }
+      else if (d.loc === 'pump') { const src = assetById('FM-1') || B.assets.find(a => ['pump_station', 'water_source', 'main_valve'].includes(a.kind));
+        const f = src ? src.geom.coords : [B.course.lat, B.course.lng]; geom = {type:'Point', coords:[f[0] - 0.00006 * k, f[1] + 0.00008]}; upstream = src?.id || null; props.location = 'Pump station / main valve'; }
       else { const ml = assetById('ML-' + d.loc.slice(1).padStart(2, '0')); const c = ml.geom.coords[Math.floor(ml.geom.coords.length / 2)]; geom = {type:'Point', coords:c}; upstream = ml.id; props.location = 'Mainline at hole ' + d.loc.slice(1); } }
     await api(`/api/course/${COURSE}/asset`, {id, kind, label: (METER_KINDS[kind]) + ' ' + id, geom, props, upstream, what: ex ? 'meter settings edited' : 'meter added'});
     toast(ex ? 'Meter updated' : 'Meter added — on the map'); reload(ex ? 'Meter ' + id + ' edited' : 'Meter ' + id + ' added'); };
@@ -762,6 +802,11 @@ function renderHyd() {
     for (const [k, v] of Object.entries(d)) o[k] = v === '' ? null : parseFloat(v);
     if (o.head_psi != null && (o.head_psi < 10 || o.head_psi > 150)) return toast('Head pressure must be 10–150 psi');
     await api(`/api/course/${COURSE}/config`, {hydraulics: o}); toast('Pressure settings saved — recalculated'); reload('Operating pressure changed'); };
+  if ($('#balf')) $('#balf').onsubmit = async e => { e.preventDefault(); const o = {};
+    for (const [k, v] of Object.entries(Object.fromEntries(new FormData(e.target)))) { const n = parseFloat(v); if (!(n >= 0)) return toast('Leak check settings must be numbers ≥ 0'); o[k] = n; }
+    if (o.zone_tolerance_pct > 100 || o.main_tolerance_pct > 100) return toast('Percentages must be 0–100');
+    o.min_readings = Math.max(1, Math.round(o.min_readings));
+    await api(`/api/course/${COURSE}/config`, {balance: o}); toast('Leak check settings saved — rechecked'); reload('Leak check settings changed'); };
   $('#rf').onsubmit = async e => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
     try { await api(`/api/course/${COURSE}/reading`, {meter: d.meter, value: parseFloat(d.value), ts: d.ts ? d.ts + ':00' + off : null, note: d.note}); }
     catch (err) { return toast('Not saved: ' + err.message); }
@@ -1038,6 +1083,7 @@ $('#mapReport').onclick = e => { e.stopPropagation(); startReport(null); };
 ['#maptools', '#layers', '#legend'].forEach(q => L.DomEvent.disableClickPropagation($(q)));
 // start-up (sign-in, my courses, reopening the last course) is in account.js
 
+document.addEventListener('click', e => { if (e.target.closest('[data-goleak]')) { e.preventDefault(); view = 'hyd'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v === 'hyd')); renderView(); } });
 document.addEventListener('click', e => { const g = e.target.closest('[data-goz]'); if (!g) return; e.preventDefault(); view = 'map'; $$('#nav button').forEach(x => x.classList.toggle('on', x.dataset.v==='map')); renderView(); select('zone', g.dataset.goz); });
 $('#reset').onclick = async () => { if (!confirm('Put the U-M demo back to its seeded scenario? Other courses and accounts are kept.')) return; await api('/api/reset', {}); DATE = null; sel = {}; toast('Demo reset'); if (COURSE) reload(); };
 

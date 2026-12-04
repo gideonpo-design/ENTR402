@@ -220,18 +220,35 @@ def seed_um():
         mins = {"green": 12, "tee": 15, "fairway": 20, "rough": 25, "practice": 12}[z["kind"]]
         put("um", "schedule", f"base-{z['id']}", {"zone_id": z["id"], "date": S.SCENARIO_DATE, "start": "21:30", "minutes": mins,
                                                    "recurrence": "daily", "program": "Program A (existing)", "source": "seed baseline"})
-    # flow telemetry — night 14→15 Jul
+    # flow telemetry — night 14→15 Jul (simulated). A meter sits before every field valve (FS-<zone>) and at the master valve (FM-1).
+    # The master reads what the zones draw plus anything lost on the mainline: F10R loses 45 GPM after its field valve (WO-101), so small
+    # against the whole course that the master-vs-schedule check misses it and only FS-F10R shows it; T03 has a plugged
+    # nozzle (low flow), the mainline weeps 30 GPM from 01:20 to 02:45 while zones run (too small for the master-vs-schedule check)
+    # and 38 GPM off-cycle 04:15-05:00 (WO-102).
+    import random
+    rng = random.Random(7)
+    zone_factor = {"T03": 0.64}
     runs = [e for e in all_("um", "event") if e["type"] == "irrigation" and e["date"] == "2026-07-14"]
     t = datetime(2026, 7, 14, 21, 0, tzinfo=TZ)
     while t <= datetime(2026, 7, 15, 6, 0, tzinfo=TZ):
-        exp = sum((r.get("gpm") or 0) for r in runs if datetime.fromisoformat(r["start"]) <= t < datetime.fromisoformat(r["end"]))
-        hi = [r for r in runs if r["zone_id"] == "F10R" and datetime.fromisoformat(r["start"]) <= t < datetime.fromisoformat(r["end"])]
-        obs = exp if not hi else exp * 1.35 + 20
+        act = [r for r in runs if datetime.fromisoformat(r["start"]) <= t < datetime.fromisoformat(r["end"])]
+        exp = sum((r.get("gpm") or 0) for r in act)
+        hi = [r for r in act if r["zone_id"] == "F10R"]
+        actual = {}
+        for r in act:
+            g = r.get("gpm") or 0
+            actual[r["zone_id"]] = (g + 45) if r["zone_id"] == "F10R" else g * zone_factor.get(r["zone_id"], 1.0)  # F10R: broken swing joint, +45 GPM
+        leak = 30 if datetime(2026, 7, 15, 1, 20, tzinfo=TZ) <= t < datetime(2026, 7, 15, 2, 45, tzinfo=TZ) else 0
+        obs = sum(actual.values()) + leak
         psi = 77 if exp == 0 else (58 if hi else 74)
         if datetime(2026, 7, 15, 4, 15, tzinfo=TZ) <= t <= datetime(2026, 7, 15, 5, 0, tzinfo=TZ):
             obs, psi = 38, 69
         put("um", "telemetry", t.isoformat(), {"ts": t.isoformat(), "meter": "FM-1", "gpm": round(obs, 1), "expected_gpm": round(exp, 1),
                                                "psi": psi, "pt": "PT-1", "label": "simulated"})
+        for r in act:
+            z = r["zone_id"]
+            put("um", "zoneflow", f"{t.isoformat()}|{z}", {"ts": t.isoformat(), "meter": f"FS-{z}", "zone": z, "expected_gpm": round(r.get("gpm") or 0, 1),
+                                                           "gpm": round(actual[z] * (1 + rng.uniform(-0.015, 0.015)), 1), "label": "simulated"})
         t += timedelta(minutes=5)
     seed_workorders()
     CX.commit()
@@ -246,9 +263,9 @@ def seed_workorders():
     put("um", "asset", "7-3", h73)
     wos = [
         {"id": "WO-101", "type": "Lateral break / stuck valve", "priority": "urgent", "asset_id": "10-29", "coords": A["10-29"]["geom"]["coords"],
-         "title": "High flow on Fairway 10 right: check head 10-29 and its lateral",
-         "note": "FM-1 read 39% over schedule 00:15-00:35 while F10R ran. Wet, soft turf around 10-29 this morning, right side about 150 yd out. Look for a stuck-open valve-in-head or a split lateral fitting.",
-         "alert_id": "AL-flow", "created_at": "2026-07-15T05:50:00-04:00", "assigned_to": "Irrigation tech"},
+         "title": "Leak inside Fairway 10 right: check head 10-29 and its lateral",
+         "note": "FS-F10R, the meter before F10R's field valve, read about 45 GPM more than its heads should draw (00:15-00:35). The master meter barely noticed, so it is this zone. Pressure dropped to 58 psi. Wet, soft turf around 10-29 this morning, right side about 150 yd out. Look for a broken swing joint, a stuck-open valve-in-head or a split lateral fitting.",
+         "alert_id": "AL-zoneleak-F10R", "created_at": "2026-07-15T05:50:00-04:00", "assigned_to": "Irrigation tech"},
         {"id": "WO-102", "type": "Mainline leak", "priority": "high", "asset_id": "ML-12", "coords": ml[len(ml) // 2],
          "title": "Off-cycle flow: walk mainline ML-12 for a leak",
          "note": "38 GPM through FM-1 from 04:15 to 05:00 with nothing scheduled. Close IV-12 first and watch FM-1; if flow stops, the leak is on this run. Pin is where I saw standing water.",
@@ -264,8 +281,80 @@ def seed_workorders():
 
 
 # ------------------------------------------------------------------ compute
+BALANCE_DEFAULTS = {"zone_tolerance_pct": 15,   # a field-valve meter this far from its heads' expected draw is flagged
+                    "main_tolerance_pct": 3,    # master minus field-valve meters, as a share of master flow
+                    "min_gpm": 10,              # ignore differences smaller than this (meter accuracy)
+                    "min_readings": 2}          # consecutive readings before a mainline finding
 HYD_DEFAULTS = {"pump_setpoint_psi": 85, "baseline_psi": 78, "head_psi": None, "low_alert_pct": 80, "high_alert_psi": 100,
                 "flow_tolerance_pct": 25, "drain_down_min": 15}
+
+
+def balance_cfg(course):
+    return {**BALANCE_DEFAULTS, **(cfg_of(course).get("balance") or {})}
+
+
+def flow_balance(course):
+    """Leak check from flow meters: each field-valve meter against the flow its heads should draw (leak or blockage inside the zone),
+    and the master meter against the sum of the field-valve meters at the same moment (water lost on the mainline in between)."""
+    bc = balance_cfg(course)
+    assets = all_(course, "asset")
+    zones = {z["id"]: z for z in all_(course, "zone")}
+    meters = [a for a in assets if a["kind"] == "flow_meter"]
+    zone_m = {a["id"]: a for a in meters if a["props"].get("role") == "zone" and a["props"].get("zone")}
+    master = next((a for a in meters if a["props"].get("role") == "master"), None) or next((a for a in meters if a["id"] == "FM-1"), None)
+    zf = sorted(all_(course, "zoneflow"), key=lambda r: r["ts"])
+    out = {"master": master and master["id"], "zone_meters": len(zone_m), "settings": bc, "series": [], "zones": [], "findings": []}
+    if not zone_m or not zf:
+        return out
+    # 1) zone by zone: median of its readings while it ran vs the heads' expected draw
+    by_zone = {}
+    for r in zf:
+        by_zone.setdefault(r["zone"], []).append(r)
+    for zid, rs in by_zone.items():
+        meas = sorted(r["gpm"] for r in rs)[len(rs) // 2]
+        exp = sorted(r.get("expected_gpm") or (zones.get(zid) or {}).get("gpm") or 0 for r in rs)[len(rs) // 2]
+        if not exp:
+            continue
+        diff, pct = meas - exp, 100 * (meas - exp) / exp
+        state = "ok"
+        if abs(diff) >= bc["min_gpm"] and abs(pct) > bc["zone_tolerance_pct"]:
+            state = "high" if diff > 0 else "low"
+        z = zones.get(zid) or {}
+        out["zones"].append({"zone": zid, "name": z.get("name", zid), "meter": rs[0]["meter"], "expected_gpm": round(exp, 1), "measured_gpm": round(meas, 1),
+                             "diff_gpm": round(diff, 1), "pct": round(pct, 1), "state": state, "readings": len(rs), "from": rs[0]["ts"], "to": rs[-1]["ts"],
+                             "series": [[r["ts"], r["gpm"], r.get("expected_gpm")] for r in rs]})
+    out["zones"].sort(key=lambda r: (r["state"] == "ok", -abs(r["pct"])))
+    # 2) the mainline: master minus the field-valve meters, reading by reading
+    zsum = {}
+    for r in zf:
+        zsum.setdefault(r["ts"], []).append(r)
+    tel = sorted([t for t in all_(course, "telemetry") if master and t.get("meter") == master["id"] and t.get("gpm") is not None], key=lambda t: t["ts"])
+    run, runs_ = [], []
+    for t in tel:
+        zs = zsum.get(t["ts"], [])
+        if not zs:
+            continue  # off-cycle flow (no field valve open) is the off-cycle alert's job
+        s_ = sum(r["gpm"] for r in zs)
+        un = t["gpm"] - s_
+        out["series"].append({"ts": t["ts"], "master": t["gpm"], "zones": round(s_, 1), "unaccounted": round(un, 1), "open": [r["zone"] for r in zs]})
+        bad = un >= bc["min_gpm"] and un > bc["main_tolerance_pct"] / 100 * t["gpm"]
+        if bad:
+            run.append(out["series"][-1])
+        elif run:
+            runs_.append(run); run = []
+    if run:
+        runs_.append(run)
+    for rn in runs_:
+        if len(rn) < bc["min_readings"]:
+            continue
+        avg = sum(r["unaccounted"] for r in rn) / len(rn)
+        always = set.intersection(*[set(r["open"]) for r in rn])
+        out["findings"].append({"type": "mainline", "from": rn[0]["ts"], "to": rn[-1]["ts"], "gpm": round(avg, 1),
+                                "pct": round(100 * avg / (sum(r["master"] for r in rn) / len(rn)), 1), "readings": len(rn), "open_throughout": sorted(always)})
+    for z in out["zones"]:
+        if z["state"] != "ok":
+            out["findings"].append({"type": "zone_" + z["state"], **{k: z[k] for k in ("zone", "name", "meter", "expected_gpm", "measured_gpm", "diff_gpm", "pct", "from", "to")}})
+    return out
 
 
 def hyd_of(course):
@@ -476,6 +565,36 @@ def alerts_for(course):
                     "symptom": f"FM-1 {o:.0f} GPM vs {e:.0f} expected ({100*(o-e)/e:+.0f}%) {pts[0]['ts'][11:16]}–{pts[-1]['ts'][11:16]}; zones common to every abnormal reading: {', '.join(key)}; pressure {pts[0].get('psi')} psi (baseline {hyd['baseline_psi']:g})",
                     "time": pts[0]["ts"], "affected": key, "action": "Inspect for broken head / stuck-open VIH or lateral break on the listed zones.",
                     "evidence": "measured vs controller intent (simulated telemetry)"})
+    fb = flow_balance(course)
+    zstate = {z["zone"]: z for z in fb["zones"]}
+    mains = [f for f in fb["findings"] if f["type"] == "mainline"]
+    for al in list(out):  # the master-only check can't tell where extra water goes; the field-valve meters can
+        if al["id"] != "AL-flow" or not al["affected"] or not all(zstate.get(z, {}).get("state") == "ok" for z in al["affected"]):
+            continue
+        if any(f["from"] <= al["time"] <= f["to"] for f in mains):
+            out.remove(al)  # the same water as the mainline leak alert, which says where it goes
+        else:
+            al.update(severity="low", type=al["type"] + " (zones read normal at their field valves)",
+                      action=f"The meters before the field valves show {', '.join(al['affected'])} drawing normally, so the extra water is not inside "
+                             "those zones: check the master meter's calibration and the mainline.")
+    for f in fb["findings"]:
+        if f["type"] == "mainline":
+            out.append({"id": "AL-mainleak-" + f["from"][11:16].replace(":", ""), "severity": "high", "type": "Mainline leak (flow balance)",
+                        "symptom": f"{fb['master']} read {f['gpm']:.0f} GPM more than the field-valve meters added up ({f['pct']:.0f}% of master flow), "
+                                   f"{f['from'][11:16]}–{f['to'][11:16]}, {f['readings']} readings in a row. Water is leaving between the master valve and the field valves.",
+                        "time": f["from"], "affected": [fb["master"]] + f["open_throughout"][:6],
+                        "action": "Mainline or a fitting upstream of the field valves. Close isolation valves one at a time during a run and watch the gap close to bracket it; check for wet spots and swivel joints.",
+                        "evidence": "master meter vs sum of field-valve meters (simulated telemetry)"})
+        else:
+            hi_ = f["type"] == "zone_high"
+            out.append({"id": f"AL-zone{'leak' if hi_ else 'low'}-{f['zone']}", "severity": "high" if hi_ else "medium",
+                        "type": "Leak inside zone (flow balance)" if hi_ else "Low flow in zone (flow balance)",
+                        "symptom": f"{f['meter']} before the field valve read {f['measured_gpm']:.0f} GPM; {f['name']}'s heads should draw {f['expected_gpm']:.0f} "
+                                   f"({f['pct']:+.0f}%, {f['from'][11:16]}–{f['to'][11:16]}).",
+                        "time": f["from"], "affected": [f["zone"], f["meter"]],
+                        "action": ("Water is escaping after the field valve: look for a broken or stuck-open head, a cracked lateral or a swing joint on this zone."
+                                   if hi_ else "Less water than the heads need: plugged nozzle or filter, a head not popping up, a valve not fully open, or low pressure at the zone."),
+                        "evidence": "field-valve meter vs the zone's heads (simulated telemetry)"})
     for s in [a for a in all_(course, "asset") if a["kind"] == "pressure_sensor"]:
         lo_psi, hi_psi, base = pressure_limits(s["props"], hyd)
         rd = [t for t in alltel if t.get("psi") is not None and (t.get("pt") or ("PT-1" if t.get("meter") == "FM-1" else t.get("meter"))) == s["id"]]
@@ -523,7 +642,7 @@ def bundle(course, d, cause=None, user=None, role=None):
             "readings": all_(course, "reading"), "weather": all_(course, "weather"), "events": all_(course, "event"),
             "overrides": all_(course, "override"), "teetimes": all_(course, "teetime"), "schedules": all_(course, "schedule"),
             "blackouts": all_(course, "blackout"), "overlays": all_(course, "overlay"), "imports": all_(course, "import"),
-            "telemetry": all_(course, "telemetry"), "workorders": visible_orders(course, user, role)}
+            "telemetry": all_(course, "telemetry"), "workorders": visible_orders(course, user, role), "flow_balance": flow_balance(course)}
 
 
 def visible_orders(course, user, role):
@@ -605,6 +724,11 @@ def do_irrigation_csv(course, rows, commit, replace, who):
         if far > 4:
             errs.append({"row": i, "error": f"{far:.1f} km from the course: check the coordinates (or lat/lng swapped)"}); continue
         props = {k: r[k] for k in CSV_PROPS if r.get(k)}
+        if kind == "flow_meter":  # a meter with a zone sits before that zone's field valve; "master" in its label/notes marks the main one
+            if r.get("zone"):
+                props.update(role="zone", zone=r["zone"], location="Before the field valve of zone " + r["zone"])
+            elif "master" in (r.get("label", "") + r.get("notes", "")).lower():
+                props.update(role="master")
         for k in ("arc", "radius_ft", "rated_gpm", "rated_psi", "size_in", "diameter_in", "station"):
             if k in props:
                 try: props[k] = float(props[k]) if "." in props[k] else int(props[k])

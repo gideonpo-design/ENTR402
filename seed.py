@@ -261,8 +261,8 @@ def build_um():
       props={"model": "Unknown"}, upstream="PS-1", source="simulated", verification="unreviewed")
     A(id="MV-1", kind="main_valve", label="Master valve", geom={"type": "Point", "xy": (px + 17, py - 6)},
       props={"model": "Unknown"}, upstream="BF-1", source="simulated", verification="unreviewed")
-    A(id="FM-1", kind="flow_meter", label="Flow meter FM-1", geom={"type": "Point", "xy": (px + 25, py - 9)},
-      props={"model": "Unknown", "size_in": 8, "max_gpm": 900, "location": "Pump station discharge"}, upstream="MV-1", source="simulated", verification="unreviewed")
+    A(id="FM-1", kind="flow_meter", label="Master flow meter FM-1", geom={"type": "Point", "xy": (px + 25, py - 9)},
+      props={"model": "Unknown", "size_in": 8, "max_gpm": 900, "role": "master", "location": "Master valve, pump station discharge"}, upstream="MV-1", source="simulated", verification="unreviewed")
     A(id="PT-1", kind="pressure_sensor", label="Pressure transducer PT-1", geom={"type": "Point", "xy": (px + 31, py - 15)},
       props={"model": "Unknown", "baseline_psi": 78, "low_alert_psi": None, "high_alert_psi": None, "location": "Pump station discharge"}, upstream="FM-1", source="simulated", verification="unreviewed")
     ctrl_xy = (px - 22, py - 22)
@@ -516,6 +516,18 @@ def build_um():
             z["slope_pct"] = t["slope_pct"]
             z["slope_source"] = f"USGS 3DEP via EPQS, {t['n']} samples @ {t['spacing_m']} m (derived)"
             z["terrain"] = t
+    # a flow sensor just upstream of every zone's field valve (where its lateral leaves the mainline), SIMULATED positions
+    lat_start = {a["zone"]: a["geom"]["xy"][0] for a in assets if a["kind"] == "lateral" and a.get("zone")}
+    lat_up = {a["zone"]: a.get("upstream") for a in assets if a["kind"] == "lateral" and a.get("zone")}
+    for z in zones:
+        heads = [a["geom"]["xy"] for a in assets if a.get("zone") == z["id"] and a["kind"] in ("rotor", "spray")]
+        xy = lat_start.get(z["id"]) or (heads and (sum(h[0] for h in heads) / len(heads), sum(h[1] for h in heads) / len(heads)))
+        if not xy:
+            continue
+        assets.append({"id": f"FS-{z['id']}", "kind": "flow_meter", "label": f"Flow sensor {z['id']}", "geom": {"type": "Point", "xy": xy},
+                       "props": {"model": "Unknown", "size_in": 2 if z["kind"] in ("fairway", "rough") else 1.5, "max_gpm": 150, "role": "zone", "zone": z["id"],
+                                 "location": f"Before the field valve of {z['name']}"},
+                       "upstream": lat_up.get(z["id"]), "zone": z["id"], "source": "simulated", "verification": "unreviewed"})
     # xy → latlng
     for a in assets:
         g = a["geom"]
