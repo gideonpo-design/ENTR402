@@ -262,9 +262,9 @@ def build_um():
     A(id="MV-1", kind="main_valve", label="Master valve", geom={"type": "Point", "xy": (px + 17, py - 6)},
       props={"model": "Unknown"}, upstream="BF-1", source="simulated", verification="unreviewed")
     A(id="FM-1", kind="flow_meter", label="Flow meter FM-1", geom={"type": "Point", "xy": (px + 25, py - 9)},
-      props={"model": "Unknown", "baseline_psi": 78}, upstream="MV-1", source="simulated", verification="unreviewed")
+      props={"model": "Unknown", "size_in": 8, "max_gpm": 900, "location": "Pump station discharge"}, upstream="MV-1", source="simulated", verification="unreviewed")
     A(id="PT-1", kind="pressure_sensor", label="Pressure transducer PT-1", geom={"type": "Point", "xy": (px + 31, py - 15)},
-      props={"baseline_psi": 78}, upstream="FM-1", source="simulated", verification="unreviewed")
+      props={"model": "Unknown", "baseline_psi": 78, "low_alert_psi": None, "high_alert_psi": None, "location": "Pump station discharge"}, upstream="FM-1", source="simulated", verification="unreviewed")
     ctrl_xy = (px - 22, py - 22)
     A(id="CTRL", kind="controller", label="Central controller (Toro Network 8000)", geom={"type": "Point", "xy": ctrl_xy},
       props={"manufacturer": "Toro", "model": "Network 8000 central", "wiring": "Paige P7162D armored comm cable to satellites"},

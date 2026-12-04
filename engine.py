@@ -178,6 +178,29 @@ def gallons(zone, gross_in, runtime_min):
     return {"gallons": None, "method": "unknown — needs zone GPM or area", "alt_gallons": None, "discrepancy_pct": None}
 
 
+def pressure_adjust(zone, op_psi, ref_psi, rated_psi=None):
+    """Nozzle flow follows the orifice law, Q = Qref * sqrt(P / Pref), so precipitation rate and zone GPM scale by the
+    same factor when heads run at a different pressure from the one the rate was established at (ref_psi: the catch-can
+    test pressure, else the heads' rated pressure). Returns (adjusted zone copy, info)."""
+    if not op_psi or not ref_psi or op_psi <= 0 or ref_psi <= 0:
+        return zone, None
+    k = math.sqrt(op_psi / ref_psi)
+    z = dict(zone)
+    if z.get("precip_rate_in_hr"):
+        z["precip_rate_in_hr"] = round(z["precip_rate_in_hr"] * k, 3)
+    if z.get("gpm"):
+        z["gpm"] = round(z["gpm"] * k, 1)
+    rated = rated_psi or ref_psi
+    notes = []
+    if op_psi < 0.85 * rated:
+        notes.append(f"{op_psi:g} psi is more than 15% below the heads' rated {rated:g} psi: throw shortens and uniformity drops; check for a restriction or pump setpoint")
+    elif op_psi > 1.2 * rated:
+        notes.append(f"{op_psi:g} psi is more than 20% above rated {rated:g} psi: fine droplets drift and mist; consider pressure regulation")
+    info = {"operating_psi": op_psi, "reference_psi": ref_psi, "rated_psi": rated, "flow_factor": round(k, 3),
+            "precip_rate_in_hr": z.get("precip_rate_in_hr"), "gpm": z.get("gpm"), "notes": notes}
+    return z, info
+
+
 def recommend(zone, anchor, days, probe, forecast, asof, override=None):
     """forecast: {rain_in, prob, et0} for the next 24 h (timing input only)."""
     trig, refill, T = zone["trigger"], zone["refill"], taw(zone)

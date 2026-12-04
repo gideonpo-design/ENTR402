@@ -66,6 +66,7 @@ def seed_all():
     holes, zones, assets = S.build_um()
     cfg = {"allowed_start": "21:00", "allowed_end": "06:00", "pump_gpm": 300, "pump_note": "Pump station rated 900 GPM; Pump 1 offline for bearing repair (scenario) — 300 GPM available", "max_concurrent": 6, "round_hours": 4.5,
            "buffer_min": 30, "wind_max_mph": 15, "freeze_f": 36, "tz": "America/Detroit", "mode": "advisory",
+           "hydraulics": dict(HYD_DEFAULTS),
            "scenario": {"label": "DEMO SCENARIO — simulated summer operations (not observed data)", "date": S.SCENARIO_DATE, "now": S.SCENARIO_NOW},
            "basemap": {"provider": "Esri World Imagery", "google_key": bool(os.environ.get("GOOGLE_MAPS_API_KEY"))}}
     put("um", "config", "course", cfg)
@@ -187,12 +188,29 @@ def seed_all():
         if datetime(2026, 7, 15, 4, 15, tzinfo=TZ) <= t <= datetime(2026, 7, 15, 5, 0, tzinfo=TZ):
             obs, psi = 38, 69
         put("um", "telemetry", t.isoformat(), {"ts": t.isoformat(), "meter": "FM-1", "gpm": round(obs, 1), "expected_gpm": round(exp, 1),
-                                               "psi": psi, "label": "simulated"})
+                                               "psi": psi, "pt": "PT-1", "label": "simulated"})
         t += timedelta(minutes=5)
     CX.commit()
 
 
 # ------------------------------------------------------------------ compute
+HYD_DEFAULTS = {"pump_setpoint_psi": 85, "baseline_psi": 78, "head_psi": None, "low_alert_pct": 80, "high_alert_psi": 100,
+                "flow_tolerance_pct": 25, "drain_down_min": 15}
+
+
+def hyd_of(course):
+    return {**HYD_DEFAULTS, **(cfg_of(course).get("hydraulics") or {})}
+
+
+def zone_rated_psi(course):
+    """Median rated pressure of each zone's heads."""
+    by = {}
+    for a in all_(course, "asset"):
+        if a["kind"] in ("rotor", "spray") and a.get("zone") and a["props"].get("rated_psi"):
+            by.setdefault(a["zone"], []).append(float(a["props"]["rated_psi"]))
+    return {k: sorted(v)[len(v) // 2] for k, v in by.items()}
+
+
 def cfg_of(course):
     return get(course, "config", "course") or {"allowed_start": "21:00", "allowed_end": "06:00", "pump_gpm": 800, "max_concurrent": 6,
                                                 "round_hours": 4.5, "buffer_min": 30, "wind_max_mph": 15, "freeze_f": 36, "tz": "America/Detroit",
@@ -241,7 +259,12 @@ def compute_recs(course, d, cause=None):
     forecast = {"rain_in": fc["rain_in"], "prob": fc.get("prob"), "note": fc.get("note")} if fc else None
     overrides = {o["zone_id"]: o for o in sorted(all_(course, "override"), key=lambda o: o["at"]) if o["date"] == d.isoformat()}
     recs = []
-    for z in all_(course, "zone"):
+    hyd, rated = hyd_of(course), zone_rated_psi(course)
+    for z0 in all_(course, "zone"):
+        op = z0.get("operating_psi") or hyd.get("head_psi")
+        z, pinfo = engine.pressure_adjust(z0, op, z0.get("rate_psi") or rated.get(z0["id"]), rated.get(z0["id"]))
+        if pinfo:
+            pinfo["source"] = "zone setting" if z0.get("operating_psi") else "course default"
         r = engine.recommend(z, z.get("anchor"), zone_days(course, z, d), latest_moisture(course, z, asof), forecast, asof,
                              override=overrides.get(z["id"]))
         if r["action"] == "Hold" and not r.get("held_for_rain") is None:
@@ -251,6 +274,12 @@ def compute_recs(course, d, cause=None):
             r = engine.recommend(z, z.get("anchor"), zone_days(course, z, d), latest_moisture(course, z, asof), None, asof,
                                  override=overrides.get(z["id"]))
             r["reasons"].insert(0, f"Below critical {z['critical']*100:.0f}% — too dry to wait for forecast rain")
+        if pinfo:
+            r["pressure"] = pinfo
+            if abs(pinfo["flow_factor"] - 1) >= 0.005:
+                r["reasons"].append(f"Pressure: heads at {pinfo['operating_psi']:g} psi vs {pinfo['reference_psi']:g} psi reference, so flow and precip rate x{pinfo['flow_factor']}")
+            r["reasons"] += ["Pressure: " + n for n in pinfo["notes"]]
+        r["zone_gpm"] = z.get("gpm")
         r["holes"] = z.get("holes", [])
         r["override"] = overrides.get(z["id"])
         r["date"] = d.isoformat()
@@ -285,7 +314,7 @@ def plan_for(course, d, recs):
     for r in recs:
         if r["action"] == "Water" and r.get("runtime_min"):
             z = zones[r["zone_id"]]
-            gpm = z.get("gpm") or (r["gallons"] / r["runtime_min"] if r.get("gallons") else 0)
+            gpm = r.get("zone_gpm") or z.get("gpm") or (r["gallons"] / r["runtime_min"] if r.get("gallons") else 0)
             items.append({"zone_id": r["zone_id"], "kind": r["kind"], "cycles": r["cycles"], "soak_min": r["soak_min"], "gpm": gpm})
     nd = (d + timedelta(days=1)).isoformat()
     tees = [t for t in all_(course, "teetime") if t["date"] in (d.isoformat(), nd)]
@@ -319,7 +348,7 @@ def usage_for(course, d, recs, plan):
                           "source": s.get("source")})
     prev = (d - timedelta(days=1)).isoformat()
     logged = sum((e.get("gpm") or 0) * (e.get("minutes") or 0) for e in all_(course, "event") if e["type"] == "irrigation" and e["date"] == prev)
-    tel = [t for t in all_(course, "telemetry") if t["ts"] >= prev + "T21" and t["ts"] <= d.isoformat() + "T06:01"]
+    tel = [t for t in all_(course, "telemetry") if t.get("expected_gpm") is not None and t["ts"] >= prev + "T21" and t["ts"] <= d.isoformat() + "T06:01"]
     metered = sum(t["gpm"] * 5 for t in tel)
     agg.update({"baseline_gallons": round(base), "baseline_rows": base_rows, "projected_savings": round(base - agg["course"]) if base else None,
                 "logged_prev_night": round(logged), "metered_prev_night": round(metered) if tel else None,
@@ -327,11 +356,21 @@ def usage_for(course, d, recs, plan):
     return agg
 
 
+def pressure_limits(props, hyd):
+    base = float(props.get("baseline_psi") or hyd["baseline_psi"])
+    lo = float(props["low_alert_psi"]) if props.get("low_alert_psi") not in (None, "") else base * hyd["low_alert_pct"] / 100
+    hi = props.get("high_alert_psi") if props.get("high_alert_psi") not in (None, "") else hyd.get("high_alert_psi")
+    return round(lo, 1), (float(hi) if hi else None), base
+
+
 def alerts_for(course):
     out = []
-    tel = sorted(all_(course, "telemetry"), key=lambda t: t["ts"])
+    alltel = sorted(all_(course, "telemetry"), key=lambda t: t["ts"])
+    tel = [t for t in alltel if t.get("gpm") is not None and t.get("expected_gpm") is not None]  # controller-matched flow log
+    hyd = hyd_of(course)
+    tol = (hyd.get("flow_tolerance_pct") or 25) / 100
     runs = [e for e in all_(course, "event") if e["type"] == "irrigation" and e.get("start")]
-    drain = timedelta(minutes=15)
+    drain = timedelta(minutes=hyd.get("drain_down_min") or 15)
 
     def active(ts):
         return [r for r in runs if datetime.fromisoformat(r["start"]) <= ts < datetime.fromisoformat(r["end"])]
@@ -349,12 +388,12 @@ def alerts_for(course):
                 off.append(t)
         else:
             exp = t["expected_gpm"]
-            if exp and abs(t["gpm"] - exp) / exp > 0.25:
+            if exp and abs(t["gpm"] - exp) / exp > tol:
                 key = tuple(sorted(r["zone_id"] for r in act))
                 hi.setdefault(key, []).append(t)
     if off:
         out.append({"id": "AL-offcycle", "severity": "high", "type": "Off-cycle flow",
-                    "symptom": f"FM-1 read {max(t['gpm'] for t in off):.0f} GPM with no zones scheduled, {off[0]['ts'][11:16]}–{off[-1]['ts'][11:16]} (after 15 min drain-down allowance)",
+                    "symptom": f"FM-1 read {max(t['gpm'] for t in off):.0f} GPM with no zones scheduled, {off[0]['ts'][11:16]}–{off[-1]['ts'][11:16]} (after {int(drain.total_seconds() // 60)} min drain-down allowance)",
                     "time": off[0]["ts"], "affected": ["FM-1", "ML-1"], "action": "Close isolation valves sequentially (start IV-12, IV-13) and watch FM-1 to bracket the leak; walk mainline at first light.",
                     "evidence": "measured (simulated telemetry)"})
     if hi:
@@ -364,13 +403,30 @@ def alerts_for(course):
         o, e = pts[0]["gpm"], pts[0]["expected_gpm"]
         key = sorted(common) or sorted(sets[0])
         out.append({"id": "AL-flow", "severity": "medium", "type": "High flow while watering" if o > e else "Low flow while watering",
-                    "symptom": f"FM-1 {o:.0f} GPM vs {e:.0f} expected ({100*(o-e)/e:+.0f}%) {pts[0]['ts'][11:16]}–{pts[-1]['ts'][11:16]}; zones common to every abnormal reading: {', '.join(key)}; pressure {pts[0]['psi']} psi (baseline 78)",
+                    "symptom": f"FM-1 {o:.0f} GPM vs {e:.0f} expected ({100*(o-e)/e:+.0f}%) {pts[0]['ts'][11:16]}–{pts[-1]['ts'][11:16]}; zones common to every abnormal reading: {', '.join(key)}; pressure {pts[0].get('psi')} psi (baseline {hyd['baseline_psi']:g})",
                     "time": pts[0]["ts"], "affected": key, "action": "Inspect for broken head / stuck-open VIH or lateral break on the listed zones.",
                     "evidence": "measured vs controller intent (simulated telemetry)"})
-    low = [t for t in tel if t["psi"] < 0.8 * 78]
-    if low:
-        out.append({"id": "AL-lowpsi", "severity": "medium", "type": "Low pressure", "symptom": f"PT-1 {min(t['psi'] for t in low)} psi (< 80% of 78 psi baseline)",
-                    "time": low[0]["ts"], "affected": ["PT-1"], "action": "Correlate with high-flow event; check pump discharge.", "evidence": "measured (simulated)"})
+    for s in [a for a in all_(course, "asset") if a["kind"] == "pressure_sensor"]:
+        lo_psi, hi_psi, base = pressure_limits(s["props"], hyd)
+        rd = [t for t in alltel if t.get("psi") is not None and (t.get("pt") or ("PT-1" if t.get("meter") == "FM-1" else t.get("meter"))) == s["id"]]
+        low = [t for t in rd if t["psi"] < lo_psi]
+        high = [t for t in rd if hi_psi and t["psi"] > hi_psi]
+        ev = lambda xs: "manual reading" if all(t.get("source") == "manual" for t in xs) else "measured (simulated)"
+        if low:
+            out.append({"id": f"AL-lowpsi-{s['id']}", "severity": "medium", "type": "Low pressure",
+                        "symptom": f"{s['id']} {min(t['psi'] for t in low):g} psi (alert below {lo_psi:g} psi; baseline {base:g})",
+                        "time": low[0]["ts"], "affected": [s["id"]], "action": "Correlate with high-flow event; check pump discharge and isolation valves.", "evidence": ev(low)})
+        if high:
+            out.append({"id": f"AL-hipsi-{s['id']}", "severity": "medium", "type": "High pressure",
+                        "symptom": f"{s['id']} {max(t['psi'] for t in high):g} psi (alert above {hi_psi:g} psi)",
+                        "time": high[0]["ts"], "affected": [s["id"]], "action": "Check pump VFD setpoint and pressure-relief valve; high pressure stresses fittings.", "evidence": ev(high)})
+    for m in [a for a in all_(course, "asset") if a["kind"] == "flow_meter" and a["props"].get("max_gpm")]:
+        over = [t for t in alltel if t.get("meter") == m["id"] and t.get("gpm") is not None and t["gpm"] > float(m["props"]["max_gpm"])]
+        if over:
+            out.append({"id": f"AL-maxflow-{m['id']}", "severity": "medium", "type": "Flow above meter limit",
+                        "symptom": f"{m['id']} {max(t['gpm'] for t in over):g} GPM (meter set to {float(m['props']['max_gpm']):g} GPM max)",
+                        "time": over[0]["ts"], "affected": [m["id"]], "action": "Check for a break downstream of the meter; confirm the meter's rated range.",
+                        "evidence": "manual reading" if all(t.get("source") == "manual" for t in over) else "measured (simulated)"})
     asof = now_for(course)
     for r in all_(course, "reading"):
         age = (asof - datetime.fromisoformat(r["ts"])).total_seconds() / 3600
@@ -609,6 +665,8 @@ class H(BaseHTTPRequestHandler):
                     du = (sum(lq) / len(lq)) / mean if mean else None
                     rate = round(mean / (mins / 60), 3)
                     before = {"precip_rate_in_hr": z.get("precip_rate_in_hr"), "rate_source": z.get("rate_source")}
+                    if b.get("psi"):
+                        z["rate_psi"] = float(b["psi"])  # pressure at the test: later pressure changes scale from here
                     z["precip_rate_in_hr"], z["rate_source"] = rate, f"catch-can {now[:10]} ({len(cans)} cans, DU {du:.2f})"
                     put(cid, "zone", z["id"], z)
                     put(cid, "override", uuid.uuid4().hex[:8], {"zone_id": z["id"], "date": b.get("date", ""), "at": now, "who": who,
@@ -616,6 +674,22 @@ class H(BaseHTTPRequestHandler):
                                                                "field": "precip_rate_in_hr", "before": before, "after": {"precip_rate_in_hr": rate}})
                     CX.commit()
                     return self.send(200, {"rate": rate, "du": du, "mean_in": mean})
+                if action == "reading":
+                    m = get(cid, "asset", b["meter"])
+                    if not m or m["kind"] not in ("flow_meter", "pressure_sensor"):
+                        return self.send(400, {"error": "Unknown meter"})
+                    v = float(b["value"])
+                    if v < 0 or v > (5000 if m["kind"] == "flow_meter" else 300):
+                        return self.send(400, {"error": "Value out of range"})
+                    ts = b.get("ts") or now_for(cid).isoformat()
+                    rec = {"ts": ts, "source": "manual", "label": "manual entry", "who": who, "note": b.get("note", "")}
+                    if m["kind"] == "flow_meter":
+                        rec.update(meter=m["id"], gpm=v)
+                    else:
+                        rec.update(meter=m["id"], pt=m["id"], psi=v)
+                    put(cid, "telemetry", f"man-{uuid.uuid4().hex[:8]}", rec)
+                    CX.commit()
+                    return self.send(200, rec)
                 if action == "override":
                     o = {"zone_id": b["zone_id"], "date": b["date"], "at": now, "who": who, "why": b.get("why", ""), "before": b.get("before")}
                     for k in ("gross_in", "runtime_min"):

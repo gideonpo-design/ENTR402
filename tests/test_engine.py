@@ -189,5 +189,32 @@ class Seed(unittest.TestCase):
             self.assertIn(zid, ids)
 
 
+
+class Pressure(unittest.TestCase):
+    Z = {"id": "Z", "precip_rate_in_hr": 0.5, "gpm": 100.0}
+
+    def test_orifice_law(self):
+        z, info = engine.pressure_adjust(self.Z, 45, 80)
+        self.assertAlmostEqual(info["flow_factor"], 0.75, places=3)  # sqrt(45/80)
+        self.assertAlmostEqual(z["precip_rate_in_hr"], 0.375, places=3)
+        self.assertAlmostEqual(z["gpm"], 75.0, places=1)
+        self.assertEqual(self.Z["gpm"], 100.0)  # original untouched
+        self.assertTrue(info["notes"])  # 45 psi is well below rated 80
+
+    def test_no_pressure_means_no_change(self):
+        z, info = engine.pressure_adjust(self.Z, None, 80)
+        self.assertIs(z, self.Z)
+        self.assertIsNone(info)
+
+    def test_rated_pressure_no_warning_and_longer_runtime_when_low(self):
+        _, info = engine.pressure_adjust(self.Z, 78, 80)
+        self.assertEqual(info["notes"], [])
+        low, _ = engine.pressure_adjust(self.Z, 60, 80)
+        self.assertGreater(60 * 0.5 / low["precip_rate_in_hr"], 60 * 0.5 / self.Z["precip_rate_in_hr"])
+
+    def test_high_pressure_warns(self):
+        _, info = engine.pressure_adjust(self.Z, 100, 70, 70)
+        self.assertTrue(any("above" in n for n in info["notes"]))
+
 if __name__ == "__main__":
     unittest.main()
