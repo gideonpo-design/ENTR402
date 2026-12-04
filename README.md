@@ -1,5 +1,7 @@
 # Fairway — irrigation atlas & decision support (class prototype)
 
+<img src="static/brand/lockup.svg" alt="Fairway — irrigation, hole by hole" width="320">
+
 Map-first irrigation management for golf course superintendents. Advisory mode only: nothing issues equipment commands.
 
 ## Run
@@ -83,6 +85,19 @@ Fairway balances water through the system the way a superintendent would by hand
 - **On the mainline.** At each timestamp the master meter should equal the sum of the field-valve meters of the zones that are open. A gap above the tolerance (default 3% of master flow *and* 10 GPM) for 2+ readings in a row means water is leaving between the master valve and the field valves. Close isolation valves one at a time during a run and watch the gap to bracket it. With no field valve open, any flow at the master is the off-cycle alert.
 - **Your sensors.** On **Hydraulics → Add a meter**, choose *Before the field valve of …* for a zone sensor, or tick *Master meter* at the main valve. In an irrigation CSV, a `flow_meter` row with a `zone` is that zone's field-valve sensor; one labelled "master" is the master. On the map they are a separate layer (*Field-valve flow sensors*, off by default).
 - **Limits.** Meter accuracy (typically ±1–2% for mag meters, worse for paddle wheels at low flow) sets how small a leak can be seen; the 10 GPM floor is there for that. The demo's readings are simulated; real use needs the controller's flow log or the sensors' own feed.
+
+## Brand
+
+The logo is a water droplet with a fairway running through it: the dots are the sprinkler heads along it, the flag is the hole. Files in `static/brand/` (vector SVGs, so they stay sharp at any size):
+
+| File | Use |
+|---|---|
+| `mark.svg` | App icon / browser tab icon |
+| `lockup.svg` | Logo with the name, on light backgrounds (slides, documents, printouts) |
+| `lockup-light.svg` | Logo with the name, on dark backgrounds |
+| `icon-180.png`, `icon-512.png` | Phone home-screen icon, and a large PNG for slides |
+
+Colours: deep green `#0c2a1c` (header, text), course green `#1d5a3c`, turf `#8be0a8`, water blue `#1f6fd6`, sky `#6cc4ff`. Tagline: *Irrigation · hole by hole*. The logo appears in the header, sign-in, start page, Methods page and on printed run sheets.
 
 ## What is live vs pending
 

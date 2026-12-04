@@ -97,7 +97,8 @@ function renderRunSheet() {
   const other = r => `<div class="rs-o"><span class="badge ${r.action}">${r.action === 'Hold' ? 'Hold' : r.action}</span> <b>${esc(r.z?.name || r.id)}</b> <span class="note">${r.id}</span> —
       ${r.action === 'Hold' ? '<b>don\'t run tonight</b> · ' + esc(r.r?.reason || '') : r.action === 'Check' ? '<b>no run time yet</b> · ' + esc((r.r?.missing || []).join('; ') || r.r?.reason || 'missing data') : esc(r.r?.reason || '')}
       <button class="sm" data-unsel="${r.id}">✕</button></div>`;
-  el.innerHTML = `<div class="row"><h3 class="grow" style="margin:0">Run times · choose zones</h3><button class="sm" id="rsCsv">Export selection (CSV)</button><button class="sm" id="rsPrint">Print</button></div>
+  el.innerHTML = `<div class="print-only"><img src="brand/lockup.svg" alt="Fairway"><span class="grow"></span><b>Run sheet · night of ${dayLabel(p.date, {weekday: 'long', month: 'long', day: 'numeric', year: 'numeric'})}</b> · ${esc(B.course.name)}</div>
+    <div class="row"><h3 class="grow" style="margin:0">Run times · choose zones</h3><button class="sm" id="rsCsv">Export selection (CSV)</button><button class="sm" id="rsPrint">Print</button></div>
     <div class="rs-pick">${quick.map(([k, l, ids]) => `<button class="sm ${all(ids) ? 'on' : ''}" data-q="${k}">${l}</button>`).join('')}<button class="sm" data-q="none">Clear</button></div>
     <div class="rs-pick"><span class="note">Holes:</span>${holes.map(h => `<button class="sm hb ${all(byHole[h].map(z => z.id)) ? 'on' : ''}" data-hole="${h}">${h}</button>`).join('')}
       <select id="rsAdd"><option value="">+ Add one zone…</option>${B.zones.filter(z => !PLAN_SEL.has(z.id)).map(z => `<option value="${z.id}">${esc(z.id)} · ${esc(z.name)} (${recOf(z.id)?.action || '?'})</option>`).join('')}</select></div>

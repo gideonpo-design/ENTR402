@@ -1,11 +1,14 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Fairway — Irrigation Atlas</title>
+<title>Fairway — irrigation decisions, hole by hole</title>
+<meta name="theme-color" content="#0c2a1c">
+<link rel="icon" type="image/svg+xml" href="brand/mark.svg">
+<link rel="apple-touch-icon" href="brand/icon-180.png">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="stylesheet" href="/style.css">
 </head><body>
 <header>
-  <button class="logo" id="home" title="Back to the start page — pick another property"><i></i>Fairway</button>
+  <button class="logo" id="home" title="Back to the start page — pick another property"><img src="brand/mark.svg" alt="">Fairway</button>
   <div class="search"><input id="q" placeholder="Search course, city, alias… (try “Michigan”)" autocomplete="off"><div class="results" id="res" hidden></div></div>
   <nav id="nav">
     <button data-v="map" class="on">Map</button><button data-v="wo">Work orders</button><button data-v="plan">Plan</button><button data-v="cal">Calendar</button>
@@ -15,13 +18,13 @@
   <div class="hdr-right"><button class="sm" id="roleBtn" title="Switch between superintendent and technician view">👤 Superintendent</button><span class="badge b-adv">Advisory mode</span><span id="scenBadge"></span><button class="sm" id="reset" hidden>Reset demo</button><button class="sm" id="acctBtn" title="Account, privacy and team">👤 Account</button></div>
 </header>
 <div id="splash"><div class="box">
-  <h1>Fairway</h1><p id="hello">Map-first irrigation management for golf course superintendents — from the whole property down to a single head.</p>
+  <img class="splash-logo" src="brand/lockup-light.svg" alt="Fairway — irrigation, hole by hole"><p id="hello">Map-first irrigation management for golf course superintendents — from the whole property down to a single head.</p>
   <div id="mycourses" class="mycourses"></div>
   <div class="search"><input id="q2" placeholder="Find a course to add, or set up a new property…" autocomplete="off"><div class="results" id="res2" hidden></div></div>
   <p class="note" style="color:#cfe3d7">Courses are private: only the people on a course's team can open it.</p>
 </div></div>
 <div id="auth" hidden><div class="authbox">
-  <div class="logo big"><i></i>Fairway</div>
+  <img class="auth-logo" src="brand/lockup.svg" alt="Fairway — irrigation, hole by hole">
   <p class="note">Irrigation decisions for your course. Sign in to see the courses you work on.</p>
   <div class="tabs"><button class="on" data-t="in">Sign in</button><button data-t="up">Create account</button></div>
   <form id="fIn" autocomplete="on">

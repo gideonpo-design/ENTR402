@@ -1012,9 +1012,10 @@ class H(BaseHTTPRequestHandler):
                 fn = "index.html" if p in ("/", "") else p.lstrip("/")
                 fp = os.path.normpath(os.path.join(ROOT, "static", fn))
                 if fp.startswith(os.path.join(ROOT, "static")) and os.path.isfile(fp):
-                    ct = {"js": "text/javascript", "css": "text/css", "html": "text/html", "svg": "image/svg+xml"}.get(fp.rsplit(".", 1)[-1], "application/octet-stream")
+                    ext = fp.rsplit(".", 1)[-1]
+                    ct = {"js": "text/javascript", "css": "text/css", "html": "text/html", "svg": "image/svg+xml", "png": "image/png"}.get(ext, "application/octet-stream")
                     with open(fp, "rb") as f:
-                        return self.send(200, f.read(), ct + "; charset=utf-8")
+                        return self.send(200, f.read(), ct + ("; charset=utf-8" if ext in ("js", "css", "html", "svg") else ""))
                 return self.send(404, {"error": "not found"})
             except Exception as e:  # noqa
                 import traceback

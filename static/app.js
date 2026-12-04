@@ -839,7 +839,7 @@ function renderField() {
     $('#calres').innerHTML = `<div class="card">Precip rate <b>${r.rate} in/hr</b> · mean ${r.mean_in.toFixed(3)} in · DU(lq) ${r.du?.toFixed(2)} — saved to ${d.zone_id}; recommendations recalculated.</div>`; reload('Catch-can calibration'); };
 }
 function renderAbout() {
-  $('#v-about').innerHTML = `<div style="max-width:820px"><h1>Methods & data provenance</h1>
+  $('#v-about').innerHTML = `<div style="max-width:820px"><img src="brand/lockup.svg" alt="Fairway — irrigation, hole by hole" style="width:240px;margin:4px 0 6px"><h1>Methods & data provenance</h1>
   <h3>What is live vs simulated</h3><ul><li><b>Live / real data:</b> course search, local database & persistence, recommendation engine, scheduler, imports, map editing, Esri aerial basemap (attributed), Open-Meteo current conditions (Sensors tab).</li>
   <li><b>Real geometry:</b> hole routing 1–18, greens, tees, fairways, bunkers and practice greens from OpenStreetMap (© OpenStreetMap contributors, ODbL). Per-zone slope, aspect and low spots from the USGS 3DEP 1 m LiDAR DEM (2017) via EPQS.</li>
   <li><b>Operating pressure:</b> nozzle flow follows the orifice law, Q = Q<sub>ref</sub> × √(P ÷ P<sub>ref</sub>). P<sub>ref</sub> is the pressure of the zone's catch-can test, else the heads' rated pressure. Precip rate and zone GPM are scaled by that factor before runtime, cycles, gallons and pump loading are computed. Heads more than 15% below rated, or 20% above, are flagged (rule of thumb; confirm against the nozzle chart). Meters, alert limits and manual readings are entered on the Hydraulics tab.</li>
